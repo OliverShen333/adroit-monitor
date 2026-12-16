@@ -1,16 +1,16 @@
 // Adroit Monitor panel wiring: gets state from the worker, renders it, morphs the DOM in place (so bars animate
-// and only changed values flash), handles clicks. All markup comes from render.js.
+// so the orange segment eases), handles clicks. All markup comes from render.js.
 import { render } from './render.js'
 import { patch, setPainted } from './morph.js'
 
 const root = document.getElementById('app')
 let state = null
 let hist = null
-const ui = { range: '15m', tab: 'limits', scope: 'mine', settings: false, isLight: false, theme: null }
+const ui = { settings: false, isLight: false, theme: null }
 
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch { /* private window */ } } }
 try { Object.assign(ui, JSON.parse(store.get('adroit-ui') || '{}')) } catch { /* ignore */ }
-const saveUi = () => store.set('adroit-ui', JSON.stringify({ range: ui.range, tab: ui.tab, scope: ui.scope, theme: ui.theme }))
+const saveUi = () => store.set('adroit-ui', JSON.stringify({ theme: ui.theme }))
 
 function applyTheme() {
   const el = document.documentElement
@@ -28,11 +28,8 @@ function paint() {
 root.addEventListener('click', async (e) => {
   const b = e.target instanceof Element ? e.target.closest('[data-act]') : null
   if (!b || b.disabled) return
-  const act = b.dataset.act, v = b.dataset.v
-  if (act === 'range') ui.range = v
-  else if (act === 'tab') ui.tab = v
-  else if (act === 'scope') ui.scope = v
-  else if (act === 'settings') ui.settings = !ui.settings
+  const act = b.dataset.act
+  if (act === 'settings') ui.settings = !ui.settings
   else if (act === 'theme') { ui.theme = ui.isLight ? 'dark' : 'light'; applyTheme() }
   else if (act === 'retry') { try { state = await orca.plugin.request('retry') } catch { /* worker restarting */ } }
   else if (act === 'token') {

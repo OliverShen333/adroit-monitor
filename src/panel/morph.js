@@ -1,12 +1,12 @@
 // Tiny keyed DOM morph shared by the Orca panel and the web page: patches the live DOM to match new markup in place,
-// so bars animate their width and only values that changed flash.
+// so the orange "can start" segment can ease. Values that change do not flash: that segment is the only motion.
 const st = { painted: false }
 export const setPainted = (b) => { st.painted = b }
-function flash(el) { if (!st.painted || !el || el.closest('[data-nf]')) return; el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash') }
+function flash() { /* intentionally static */ }
 function syncAttrs(from, to) {
   for (const a of [...from.attributes]) if (!to.hasAttribute(a.name) && !(from.tagName === 'DETAILS' && a.name === 'open')) from.removeAttribute(a.name)
   for (const a of [...to.attributes]) {
-    if (a.name === 'class' && from.classList.contains('flash')) { const keep = from.classList.contains('flash'); from.setAttribute('class', a.value + (keep && !/\bflash\b/.test(a.value) ? ' flash' : '')); continue }
+    if (from.tagName === 'DETAILS' && a.name === 'open') continue  // the reader's open/closed choice survives repaints
     if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value)
   }
 }

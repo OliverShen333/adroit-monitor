@@ -14,7 +14,7 @@ import { scenario, history } from '/plugin/dev/mock.js'
 const q = new URLSearchParams(location.search)
 const theme = q.get('theme') || 'dark'
 document.documentElement.classList.add(theme)
-try { localStorage.setItem('adroit-ui', JSON.stringify({ range: q.get('range') || '15m', tab: q.get('tab') || 'limits', scope: q.get('scope') || 'mine', theme })) } catch {}
+try { localStorage.setItem('adroit-ui', JSON.stringify({ theme })) } catch {}
 const state = scenario(q.get('state') || 'live2'), hist = history()
 window.orca = { on() {}, plugin: { request: async (m) => (m === 'history.get' ? hist : m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
 </script>

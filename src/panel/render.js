@@ -1,18 +1,17 @@
-// Pure rendering for the Adroit Monitor panel: ViewState + HistoryData + UI state -> HTML string.
-// No DOM access, so it is unit-tested in Node. panel.js morphs the result into the page.
-// Layout follows the owner's reference (Mimamori): header with range/theme/settings, 2-up metric cards with a line chart,
-// a status-dot row, segmented tabs with a Mine/All toggle.
-
-export const RANGES = { '5m': 300, '15m': 900, '1h': 3600, '3h': 10800 }
-export const TABS = [['limits', 'Limits'], ['jobs', 'Jobs'], ['gpu', 'GPU'], ['cluster', 'Cluster'], ['nodes', 'Nodes']]
+// Pure rendering for the Adroit panel and web page (v0.6 "allocation ledger"): ViewState + HistoryData + UI state -> HTML string.
+// No DOM access, so it is unit-tested in Node. panel.js / static/app.js morph the result into the page.
+// Sections, top to bottom: Can start now (three headroom bars), My jobs, By time limit, Cluster. See dev/design-0.6.md.
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const clamp = (n, a = 0, b = 100) => Math.max(a, Math.min(b, n))
 export const pct = (a, t) => (t > 0 ? clamp(Math.round((100 * a) / t)) : 0)
-export const gb = (mb) => (mb >= 1048576 ? (mb / 1048576).toFixed(1) + ' TB' : Math.round(mb / 1024) + ' GB')
-const level = (p) => (p >= 90 ? 'bad' : p >= 70 ? 'warn' : 'ok')
-/** Limit bars: amber from 80 %, red at the cap. */
-const llevel = (p) => (p >= 100 ? 'bad' : p >= 80 ? 'warn' : 'ok')
+const NB = '\u00a0'  // non-breaking space between a number and its unit
+const nf = new Intl.NumberFormat()
+const plural = (n, one, many = one + 's') => `${n}${NB}${n === 1 ? one : many}`
+export const gb = (mb) => (mb >= 1048576 ? (mb / 1048576).toFixed(1) + `${NB}TB` : Math.round(mb / 1024) + `${NB}GB`)
+/** Adroit's DefMemPerCPU (scontrol show config). Memory has no per-user cap, so the memory bar is cores times this. */
+export const DEF_MEM_PER_CPU_MB = 3200
+const NEAR = 0.8
 
 /** "1-00:00:00" / "4:00:00" / "30:00" -> seconds (null when unlimited/unknown). */
 export function parseLimit(l) {
@@ -27,29 +26,30 @@ export function memMb(s) {
 }
 export function ago(ms, now) {
   const s = Math.max(0, Math.round((now - ms) / 1000))
-  return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : `${Math.floor(s / 3600)} h ago`
+  return s < 60 ? `${s}${NB}s ago` : s < 3600 ? `${Math.floor(s / 60)}${NB}min ago` : `${Math.floor(s / 3600)}${NB}h ago`
 }
 export function dur(sec) {
   sec = Math.max(0, Math.round(sec))
   const d = Math.floor(sec / 86400), h = Math.floor((sec % 86400) / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60
-  return d ? `${d}d ${h}h` : h ? `${h}h ${String(m).padStart(2, '0')}m` : m ? `${m}m ${String(s).padStart(2, '0')}s` : `${s}s`
+  return d ? `${d}d${NB}${h}h` : h ? `${h}h${NB}${String(m).padStart(2, '0')}m` : m ? `${m}m${NB}${String(s).padStart(2, '0')}s` : `${s}s`
+}
+/** A time limit in seconds as words: "15 min", "4 h", "7 d". */
+export function span(s) {
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}${NB}min`
+  if (s < 2 * 86400) return `${+(s / 3600).toFixed(1)}${NB}h`
+  return `${+(s / 86400).toFixed(1)}${NB}d`
 }
 
 const I = {
-  chevron: '<svg class="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  empty: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5 7.5h6M5 10h3.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
-  refresh: '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  sun: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>',
-  moon: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M13 9.6A5.5 5.5 0 0 1 6.4 3 5.5 5.5 0 1 0 13 9.6Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>',
-  sliders: '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><circle cx="10.5" cy="5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><circle cx="5.5" cy="11" r="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>'
+  chevron: '<svg class="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  refresh: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.6-3.7M13 2.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  sun: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="8" cy="8" r="2.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>',
+  moon: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13 9.6A5.5 5.5 0 0 1 6.4 3 5.5 5.5 0 1 0 13 9.6Z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>',
+  sliders: '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M2 5h7M12 5h2M2 11h2M7 11h7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="10.5" cy="5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/><circle cx="5.5" cy="11" r="1.6" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>'
 }
 
-function bar(p, label, title, cls = '', lv = level(p)) {
-  return `<div class="bar ${cls} ${lv}" role="progressbar" aria-label="${esc(label)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${p}" title="${esc(title)}"><i style="width:${p}%"></i></div>`
-}
-
-// ------------------------------------------------------------------ charts
-/** Smooth path through points (Catmull-Rom -> cubic Bézier). `ys` are 0..1 (1 = top); null breaks nothing: callers fill gaps. */
+// ------------------------------------------------------------------ charts (one, inside Cluster)
+/** Smooth path through points (Catmull-Rom -> cubic Bézier). `ys` are 0..1 (1 = top). */
 export function linePath(ys, w = 300, h = 44) {
   const n = ys.length
   if (n < 2) return { line: '', area: '' }
@@ -72,225 +72,287 @@ export function windowed(vals, step, seconds, max = 100) {
   for (let i = 0; i < v.length; i += k) { const c = v.slice(i, i + k); out.push(c.reduce((a, b) => a + b, 0) / c.length) }
   return out
 }
-/** A card chart: thin line over a faint fill. `ymax` 100 for percentages. */
-function chart(vals, ymax, cls, label, capLine = false) {
-  const v = vals.length ? vals : [0, 0]
-  const { line, area } = linePath((v.length === 1 ? [v[0], v[0]] : v).map((x) => x / ymax))
-  const cap = capLine ? '<line class="capline" x1="0" x2="300" y1="2" y2="2" vector-effect="non-scaling-stroke"/>' : ''
-  return `<svg class="chart ${cls}" viewBox="0 0 300 44" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">${cap}<path class="area" d="${area}"/><path class="line" d="${line}" vector-effect="non-scaling-stroke"/></svg>`
-}
-const stats = (v) => (v.length ? { peak: Math.max(...v), avg: v.reduce((a, b) => a + b, 0) / v.length } : null)
 
-/** Metric card: label, muted stat top-right, big number, line chart, caption. */
-function card({ k, cls, label, side, big, unit, vals, ymax, caption, title, capLine }) {
-  return `<div class="card ${cls}" data-k="c-${k}" title="${esc(title ?? '')}"><div class="card-h"><span class="lbl">${esc(label)}</span><span class="side num" data-t>${esc(side ?? '')}</span></div>
-<div class="card-n"><span class="big num" data-t>${esc(big)}</span>${unit ? `<span class="unit">${esc(unit)}</span>` : ''}</div>
-${chart(vals, ymax, cls, `${label} history`, capLine)}<div class="cap num" data-t>${esc(caption)}</div></div>`
+// ------------------------------------------------------------------ the headroom model
+/** Of equal "can start" counts, name the QOS that allows the longest job. */
+const longest = (a, b) => ((b.band?.max_s ?? 0) > (a.band?.max_s ?? 0) ? b : a)
+
+/**
+ * One row per resource: what I use, what I can start right now, what my limit allows but the cluster cannot give (or the reverse).
+ * can = min(free on the nodes, my remaining QOS headroom), already computed by the server per QOS; here we pick the best QOS.
+ * Returns null per resource when limits have not loaded.
+ */
+export function headroom(v) {
+  const L = v.limits
+  if (!L) return null
+  const qmap = Object.fromEntries(L.qos.map((q) => [q.name, q]))
+  const withBand = (c) => ({ c, band: qmap[c.qos]?.band })
+  const pickBest = (list, key) => {
+    let best = null
+    // Test queues (a job limit under an hour) are for debugging: recommend one only when nothing longer can start.
+    const quick = (c) => (qmap[c.qos]?.band?.max_s ?? Infinity) < 3600
+    const real = list.filter((c) => !quick(c) && c[key] > 0)
+    for (const c of real.length ? real : list) { const w = withBand(c); if (!best || w.c[key] > best.c[key] || (w.c[key] === best.c[key] && longest(best, w) === w)) best = w }
+    return best?.c ?? null
+  }
+  // CPU
+  const cpuList = L.can.filter((c) => c.kind === 'cpu')
+  const cpuBest = pickBest(cpuList, 'can')
+  const cpuCaps = L.qos.filter((q) => !q.gpu && q.caps.cpu_pu != null).map((q) => q.caps.cpu_pu)
+  const cpuScale = Math.max(1, ...cpuCaps, v.myCpus + (cpuBest?.can ?? 0))
+  const cpuUsed = clamp(v.myCpus, 0, cpuScale)
+  const cpuCan = cpuBest ? clamp(cpuBest.can, 0, cpuScale - cpuUsed) : 0
+  const cpuHead = cpuBest?.head ?? cpuBest?.free ?? 0
+  const cpuBlk = clamp(Math.min(cpuHead, cpuScale - cpuUsed) - cpuCan, 0, cpuScale - cpuUsed - cpuCan)
+  // GPU
+  const gList = L.can.filter((c) => c.kind === 'gpu')
+  const gBest = pickBest(gList.map((c) => ({ ...c, canN: c.can_total })), 'canN')
+  const gCaps = L.qos.filter((q) => q.gpu && q.caps.gpu_pu != null).map((q) => q.caps.gpu_pu)
+  const gTotal = v.cluster?.gpuTotal ?? 0
+  const gScale = Math.max(1, ...gCaps, v.myGpus + (gBest?.can_total ?? 0), gCaps.length ? 0 : gTotal)
+  const gUsed = clamp(v.myGpus, 0, gScale)
+  const gCan = gBest ? clamp(gBest.can_total, 0, gScale - gUsed) : 0
+  const gHead = gBest ? (gBest.head ?? gTotal) : 0
+  const gBlk = clamp(Math.min(gHead, gScale - gUsed) - gCan, 0, gScale - gUsed - gCan)
+  // Memory: no per-user cap exists; cores at the default memory per core, capped by free memory on the cluster
+  const memUsedMb = v.jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + memMb(j.mem), 0)
+  const memScale = Math.max(1, cpuScale * DEF_MEM_PER_CPU_MB)
+  const freeMem = v.cluster ? Math.max(0, v.cluster.memTotal - v.cluster.memAlloc) : memScale
+  const mUsed = clamp(memUsedMb, 0, memScale)
+  const mCan = clamp(Math.min(cpuCan * DEF_MEM_PER_CPU_MB, freeMem), 0, memScale - mUsed)
+  const mBlk = clamp(Math.min(cpuHead * DEF_MEM_PER_CPU_MB, memScale - mUsed) - mCan, 0, memScale - mUsed - mCan)
+  return {
+    cpu: { scale: cpuScale, used: cpuUsed, can: cpuCan, blk: cpuBlk, best: cpuBest, qos: cpuBest ? qmap[cpuBest.qos] : null },
+    gpu: { scale: gScale, used: gUsed, can: gCan, blk: gBlk, best: gBest, qos: gBest ? qmap[gBest.qos] : null },
+    mem: { scale: memScale, used: mUsed, can: mCan, blk: mBlk, cores: cpuCan }
+  }
 }
 
-// ------------------------------------------------------------------ sections
+const WHY = { cluster: () => 'all the free cores on the cluster', qos: (c, q) => `up to your limit of ${plural(q?.caps.cpu_pu ?? c.head, 'core')}`, group: () => 'up to the group cap, shared with other users', jobs: () => 'up to your running-job limit' }
+
+function cpuNote(r) {
+  const c = r.cpu.best
+  if (!c) return 'No limit data yet.'
+  if (c.can > 0) {
+    const u = r.cpu.qos?.use.cpus, cap = r.cpu.qos?.caps.cpu_pu
+    return `on ${c.qos}, ${(WHY[c.limiting] ?? WHY.cluster)(c, r.cpu.qos)}${u && cap ? `. ${u} of ${cap} in use` : ''}`
+  }
+  if (c.head === 0) return `You are at your ${c.qos} limit. Wait for a job to finish.`
+  return 'The cluster has no free cores. A new job would wait in the queue.'
+}
+function gpuNote(r, v) {
+  const g = r.gpu.best
+  if (!g) return 'No limit data yet.'
+  if (g.can_total > 0) {
+    let left = g.can_total  // the number above is capped by my limit, so is the breakdown
+    const what = g.items.filter((i) => i.can > 0).map((i) => { const n = Math.min(i.can, left); left -= n; return n ? `${n}${NB}${i.label.replace(/^MIG .*/, 'MIG')}` : '' }).filter(Boolean).join(', ')
+    const rest = g.head != null && g.head > g.can_total ? `. Your limit allows ${g.head - g.can_total} more, none free` : ''
+    return `${what} on ${g.qos}${rest}`
+  }
+  const parts = []
+  if (r.gpu.used >= r.gpu.scale) parts.push(`you hold all ${r.gpu.scale} GPUs your limit allows`)
+  if (!r.gpu.blk && g.items.every((i) => i.free === 0)) parts.push(v.cluster?.gpuTotal ? `all ${v.cluster.gpuTotal} GPUs on the cluster are busy` : 'no GPU is free')
+  if (!parts.length) return g.head === 0 ? `You are at your ${g.qos} limit. Wait for a job to finish.` : 'No GPU is free. A new GPU job would wait in the queue.'
+  const t = parts.join(', and ')
+  return t.charAt(0).toUpperCase() + t.slice(1) + '.'
+}
+function memNote(r) {
+  const m = r.mem
+  return m.cores > 0 ? `With ${plural(m.cores, 'core')} at the default ${(DEF_MEM_PER_CPU_MB / 1024).toFixed(1)}${NB}GB per core. Ask for more per core if you need it.` : 'No cores can start, so no memory can either.'
+}
+
+function hbar(label, scale, used, can, blk, near) {
+  const f = (x) => `${(100 * x / scale).toFixed(2)}%`
+  const txt = `${label}: ${used} in use, ${can} can start now, ${blk} allowed but blocked, out of ${scale}`
+  return `<div class="hbar" role="img" aria-label="${esc(txt)}" style="--u:${f(used)};--c:${f(can)};--b:${f(blk)}"><i class="s used ${near ? 'near' : ''}"></i><i class="s can"></i><i class="s blk"></i></div>`
+}
+function hrow(k, label, big, unit, bar, note, nearNote) {
+  return `<div class="hrow" data-k="h-${k}"><div class="hrow-h"><h3 class="lbl">${esc(label)}</h3><span class="big" data-t>${esc(big)}<small>${esc(unit)}</small></span></div>${bar}<p class="note ${nearNote ? 'near' : ''}" data-t>${esc(note)}</p></div>`
+}
+
+function canStart(v) {
+  const r = headroom(v)
+  const head = '<h2>Can start now</h2>'
+  if (!r) return `<section data-k="can">${head}<p class="empty">Your limits load on the first poll. This takes a few seconds.</p></section>`
+  const nearCpu = r.cpu.best && r.cpu.best.head === 0 || r.cpu.used / r.cpu.scale >= NEAR
+  const nearGpu = r.gpu.best && r.gpu.best.head === 0 || r.gpu.used / r.gpu.scale >= NEAR
+  const mem = r.mem.can ? (r.mem.can / 1024) : 0
+  const memBig = mem >= 1000 ? (mem / 1024).toFixed(1) : String(Math.round(mem))
+  const memUnit = mem >= 1000 ? 'TB' : 'GB'
+  return `<section data-k="can">${head}
+${hrow('cpu', 'CPU', String(r.cpu.can), r.cpu.can === 1 ? 'core' : 'cores', hbar('CPU cores', r.cpu.scale, r.cpu.used, r.cpu.can, r.cpu.blk, nearCpu), cpuNote(r), nearCpu && r.cpu.can === 0)}
+${hrow('gpu', 'GPU', String(r.gpu.can), r.gpu.can === 1 ? 'GPU' : 'GPUs', hbar('GPUs', r.gpu.scale, r.gpu.used, r.gpu.can, r.gpu.blk, nearGpu), gpuNote(r, v), nearGpu && r.gpu.can === 0)}
+${hrow('mem', 'Memory', memBig, memUnit, hbar('Memory', r.mem.scale, r.mem.used, r.mem.can, r.mem.blk, false), memNote(r), false)}
+<p class="note key" aria-hidden="true"><span><i class="k-used"></i>In use</span><span><i class="k-can"></i>Can start now</span><span><i class="k-blk"></i>Blocked</span></p></section>`
+}
+
+// ------------------------------------------------------------------ my jobs
+const STATE = { RUNNING: 'Running', PENDING: 'Waiting', COMPLETING: 'Finishing', COMPLETED: 'Completed', FAILED: 'Failed', TIMEOUT: 'Timed out', CANCELLED: 'Cancelled', OUT_OF_MEMORY: 'Out of memory', SUSPENDED: 'Suspended' }
+const stateWord = (s) => STATE[s] ?? (s ? s.charAt(0) + s.slice(1).toLowerCase().replace(/_/g, ' ') : '')
+const REASONS = {
+  Priority: 'Queued behind jobs with higher priority', Resources: 'Waiting for free nodes', Dependency: 'Waiting for another job to finish', JobHeldUser: 'On hold. Release it with scontrol release',
+  JobHeldAdmin: 'Held by an administrator', BeginTime: 'Waiting for its start time', ReqNodeNotAvail: 'The nodes you asked for are not available', PartitionDown: 'The partition is down',
+  QOSMaxGRESPerUser: 'Waiting on your GPU limit', QOSMaxCpuPerUserLimit: 'Waiting on your CPU limit', QOSMaxJobsPerUserLimit: 'Waiting on your running-job limit', QOSMaxSubmitJobPerUserLimit: 'Over your submit limit'
+}
+/** Plain-words reason a job is waiting, using the server's classification of my own / group / cluster blockers when it has one. */
+export function waiting(j, blocked) {
+  const b = (blocked ?? []).find((x) => x.id === j.id)
+  if (b?.kind === 'own') return `Waiting on your ${b.qos} limit`
+  if (b?.kind === 'group') return `Waiting on the ${b.qos} group cap, shared with other users`
+  if (b?.kind === 'held') return 'On hold'
+  if (b?.kind === 'cluster' && /Resources/.test(b.reason)) return 'Waiting for free nodes'
+  if (REASONS[j.reason]) return REASONS[j.reason]
+  return j.reason ? `Waiting: ${j.reason}` : 'Waiting in the queue'
+}
+
+function startHint(v) {
+  const r = headroom(v)
+  if (!r) return 'Nothing is queued.'
+  if (r.gpu.can > 0) return `A 1-GPU job would start now on ${r.gpu.best.qos}.`
+  if (r.cpu.can > 0) return `A job with up to ${plural(r.cpu.can, 'core')} would start now on ${r.cpu.best.qos}.`
+  return 'The cluster is full, so a new job would wait in the queue.'
+}
+
+function jobRow(j, v, now) {
+  const run = j.state === 'RUNNING'
+  const lim = parseLimit(j.limit)
+  const el = run && j.startMs ? (now - j.startMs) / 1000 : null
+  const res = [j.cpus ? plural(j.cpus, 'CPU') : '', j.gpus ? plural(j.gpus, 'GPU') : '', j.mem && j.mem !== 'N/A' ? j.mem.replace(/(\d)([A-Za-z])$/, `$1${NB}$2B`) : ''].filter(Boolean).join(', ')
+  const title = `${j.name} (job ${j.id}) on ${j.qos || j.partition}`
+  if (run) {
+    const p = el !== null && lim ? pct(el, lim) : null
+    const near = p !== null && p >= 90
+    return `<article class="job" data-k="job-${esc(j.id)}" title="${esc(title)}"><div class="job-h"><span class="job-n" translate="no">${esc(j.name || '(unnamed)')}</span><span class="job-s">${stateWord(j.state)}</span></div>
+${p !== null ? `<div class="line ${near ? 'near' : ''}" role="img" aria-label="${esc(`${j.name}: ${p}% of its time limit used`)}"><i style="--w:${p}%"></i></div>` : ''}
+<div class="job-t note"><span data-t class="${near ? 'near' : ''}">${el !== null ? `${esc(dur(el))} of ${esc(lim ? span(lim) : j.limit)}` : esc(j.limit ? `Limit ${j.limit}` : '')}</span><span>${esc(res)}</span></div></article>`
+  }
+  return `<article class="job" data-k="job-${esc(j.id)}" title="${esc(title)}"><div class="job-h"><span class="job-n" translate="no">${esc(j.name || '(unnamed)')}</span><span class="job-s">${stateWord(j.state)}</span></div>
+<div class="job-t note"><span data-t>${esc(waiting(j, v.limits?.blocked))}</span><span>${esc(res)}</span></div></article>`
+}
+
+function recentRows(v) {
+  if (!v.recent?.length) return ''
+  const eff = (x) => (x === null || x === undefined ? '' : `, ${Math.round(x)}% of CPU time used`)
+  return `<div class="jobs recent">${v.recent.slice(0, 8).map((r) => `<article class="job" data-k="r-${esc(r.id)}"><div class="job-h"><span class="job-n" translate="no" title="${esc(r.name)}">${esc(r.name)}</span><span class="job-s">${stateWord(r.state)}</span></div><div class="job-t note"><span>${esc(r.elapsed)}${esc(eff(r.cpuEff))}</span></div></article>`).join('')}</div>`
+}
+
+function myJobs(v, ui, now) {
+  const order = (j) => (j.state === 'RUNNING' ? 0 : 1)
+  const jobs = [...v.jobs].sort((a, b) => order(a) - order(b))
+  const body = jobs.length ? `<div class="jobs">${jobs.map((j) => jobRow(j, v, now)).join('')}</div>` : `<p class="empty">No jobs. ${esc(startHint(v))}</p>`
+  return `<section data-k="jobs"><h2>My jobs</h2>${body}${ui.web && v.recent?.length ? `<h2 class="gq">Finished in the last 24 hours</h2>${recentRows(v)}` : ''}</section>`
+}
+
+// ------------------------------------------------------------------ by time limit
+/** One usage line: label, "x of cap", thin line; amber from 80 %. */
+function lrow(label, used, cap, title) {
+  if (cap == null) return `<div class="lrow" title="${esc(title)}"><span class="note">${esc(label)}</span><span class="v note num" data-t>${used}, no limit</span></div>`
+  const p = pct(used, cap), near = used / cap >= NEAR
+  return `<div class="lrow" title="${esc(title)}"><span class="note">${esc(label)}</span><span class="v ${near ? 'near' : ''} num" data-t>${used} of ${cap}</span><div class="line ${near ? 'near' : ''}" role="img" aria-label="${esc(`${label}: ${used} of ${cap}`)}"><i style="--w:${p}%"></i></div></div>`
+}
+/** The tightest of my usage/cap ratios in a QOS (jobs, submit, CPUs, GPUs). */
+function tightest(q) {
+  const c = q.caps, u = q.use
+  const rs = [['CPUs', u.cpus, c.cpu_pu], ['GPUs', u.gpus, c.gpu_pu], ['running jobs', u.running, c.jobs_pu], ['submitted jobs', u.submitted, c.submit_pu]].filter(([, , k]) => k != null)
+  const fo = (list) => list.reduce((a, b) => (b[1] / b[2] > a[1] / a[2] ? b : a), list[0])
+  return rs.length ? fo(rs) : null
+}
+function qosRow(q) {
+  const c = q.caps, u = q.use
+  const t = tightest(q)
+  const lead = q.gpu ? ['GPUs', u.gpus, c.gpu_pu] : ['CPUs', u.cpus, c.cpu_pu]
+  const show = lead[2] != null ? lead : t
+  const near = show ? show[2] > 0 && show[1] / show[2] >= NEAR : false
+  const sum = show ? `${show[1]} of ${show[2]} ${show[0]}` : `${u.running} running`
+  const band = q.band ? `up to ${span(q.band.max_s)}` : 'no jobs seen'
+  const rows = [
+    c.cpu_pu != null || !q.gpu ? lrow('CPUs', u.cpus, c.cpu_pu, 'CPUs held by my running jobs vs my per-user limit') : '',
+    q.gpu || c.gpu_pu != null ? lrow('GPUs', u.gpus, c.gpu_pu, 'GPUs held by my running jobs vs my per-user limit') : '',
+    lrow('Running jobs', u.running, c.jobs_pu, 'Jobs of mine running in this QOS'),
+    lrow('Submitted jobs', u.submitted, c.submit_pu, 'Running plus waiting'),
+    c.grp_cpu != null ? lrow('Everyone’s CPUs', q.group.cpus, c.grp_cpu, 'All users’ running CPUs in this QOS vs the shared group cap') : ''
+  ].join('')
+  const notes = [c.cpu_job != null ? `At most ${plural(c.cpu_job, 'core')} per job.` : '', c.node_job != null ? `Up to ${plural(c.node_job, 'node')} per job.` : '', q.deny ? 'Submits over a limit are rejected.' : '', q.band ? `Seen on ${nf.format(q.band.n)}${NB}${q.band.n === 1 ? 'job' : 'jobs'} from ${span(q.band.min_s)} to ${span(q.band.max_s)}.` : ''].filter(Boolean)
+  return `<details class="q" data-k="q-${esc(q.name)}"><summary><span class="qn" translate="no">${esc(q.name)}</span><span class="qb">${esc(band)}</span><span class="qu num ${near ? 'near' : ''}" data-t>${esc(sum)}</span>${I.chevron}</summary>
+<div class="qbody">${rows}<div class="qnotes note">${notes.map((x) => `<span>${esc(x)}</span>`).join('')}</div></div></details>`
+}
+function byLimit(v) {
+  const L = v.limits
+  if (!L) return `<section data-k="qos"><h2>By time limit</h2><p class="empty">Limits load on the first poll.</p></section>`
+  const bandMax = (q) => q.band?.max_s ?? Infinity
+  const cpuQ = L.qos.filter((q) => !q.gpu && (q.band || q.caps.cpu_pu != null)).sort((a, b) => bandMax(a) - bandMax(b) || b.prio - a.prio)
+  const gpuQ = L.qos.filter((q) => q.gpu).sort((a, b) => bandMax(a) - bandMax(b) || b.prio - a.prio)
+  const fs = L.fairshare
+  return `<section data-k="qos"><h2>By time limit</h2><p class="note">The scheduler picks the QOS from the time limit you ask for. Rows show what you have used against each limit.</p>
+<div class="qlist">${cpuQ.map(qosRow).join('')}</div>${gpuQ.length ? `<div class="qlist gq">${gpuQ.map(qosRow).join('')}</div>` : ''}
+${fs ? `<p class="note">Fairshare ${fs.value.toFixed(2)} for account ${esc(fs.account)}. Higher means your waiting jobs start sooner.</p>` : ''}</section>`
+}
+
+// ------------------------------------------------------------------ cluster
+function urow(label, a, t, text) {
+  const p = pct(a, t)
+  return `<div class="urow"><span>${esc(label)}</span><span class="note num" data-t>${esc(text)}</span><div class="line" role="img" aria-label="${esc(`${label}: ${text}`)}"><i style="--w:${p}%"></i></div></div>`
+}
+function trend(h) {
+  const vals = windowed(h?.cpu, h?.step ?? 10000, 3600)
+  if (vals.length < 12) return ''
+  const { line } = linePath(vals.map((x) => x / 100), 300, 40)
+  return `<div><p class="note">CPU busy over the last hour</p><svg class="trend" viewBox="0 0 300 40" preserveAspectRatio="none" role="img" aria-label="Cluster CPU use over the last hour, now ${Math.round(vals[vals.length - 1])} percent"><path d="${line}" vector-effect="non-scaling-stroke"/></svg></div>`
+}
+function cluster(v, h, ui) {
+  const c = v.cluster
+  if (!c) return ''
+  const rows = [urow('CPU', c.cpuAlloc, c.cpuTotal, `${c.cpuAlloc} of ${c.cpuTotal} cores`), urow('Memory', c.memAlloc, c.memTotal, `${gb(c.memAlloc)} of ${gb(c.memTotal)}`), c.gpuTotal ? urow('GPU', c.gpuUsed, c.gpuTotal, `${c.gpuUsed} of ${c.gpuTotal}`) : ''].join('')
+  const types = v.gpus.length ? `<div>${v.gpus.map((g) => `<div class="prow"><span>${esc(g.label)}</span><span class="note num" data-t>${g.free > 0 ? `${g.free} of ${g.total} free` : `none free${g.queue ? `, ${g.queue} waiting` : ''}`}</span></div>`).join('')}</div>` : ''
+  const parts = v.parts.length ? `<div>${v.parts.map((p) => `<div class="prow"><span>${esc(p.name)}</span><span class="note num" data-t>${p.running} running, ${p.pending} waiting</span></div>`).join('')}</div>` : ''
+  const nodes = ui.web && v.nodeList.length ? `<div class="nodes"><div class="nrow head-r"><span>Nodes</span><span>CPU</span><span>Memory</span><span>GPUs</span></div>${v.nodeList.map((n) => `<div class="nrow ${n.bad ? 'bad' : ''}" data-k="n-${esc(n.name)}"><span class="nn" translate="no" title="${esc(`${n.name}, ${n.state}`)}">${esc(n.name)}</span><div class="line" role="img" aria-label="${esc(`${n.name} CPU ${n.cpuAlloc} of ${n.cpuTotal}`)}"><i style="--w:${pct(n.cpuAlloc, n.cpuTotal)}%"></i></div><div class="line" role="img" aria-label="${esc(`${n.name} memory`)}"><i style="--w:${pct(n.memAlloc, n.memTotal)}%"></i></div><span class="num">${esc(n.bad ? n.state.replace(/\W+$/, '') : n.gpus.replace(/MIG 3g\.20gb/, 'MIG') || 'no GPU')}</span></div>`).join('')}</div>` : ''
+  const sum = `${pct(c.cpuAlloc, c.cpuTotal)}% of cores busy`
+  return `<section data-k="cluster"><details class="cl" ${ui.web ? 'open' : ''}><summary><h2>Cluster</h2><span class="note num" data-t>${esc(sum)}</span>${I.chevron}</summary>
+<div class="clbody">${rows}${trend(h)}${types}${parts}${c.down ? `<p class="note near">${plural(c.down, 'node')} down or draining.</p>` : ''}${nodes}</div></details></section>`
+}
+
+// ------------------------------------------------------------------ chrome and states
 function header(v, ui, now) {
-  const k = v.conn === 'live' ? 'live' : ['connecting', 'duo', 'offline', 'duostop'].includes(v.conn) ? 'wait' : 'off'
-  const rng = Object.keys(RANGES).map((r) => `<button class="seg-b ${ui.range === r ? 'on' : ''}" data-act="range" data-v="${r}" aria-pressed="${ui.range === r}">${r}</button>`).join('')
-  const light = ui.isLight
-  return `<header class="head"><div class="title"><h1>Adroit</h1><span class="dot ${k}" title="${esc(v.tunnel || v.conn)}" role="img" aria-label="${esc(v.conn)}"></span></div>
-<div class="tools"><div class="seg" role="group" aria-label="History range">${rng}</div>
-<button class="icon" data-act="theme" aria-label="Switch to ${light ? 'dark' : 'light'} theme" title="Switch theme">${light ? I.moon : I.sun}</button>
-${ui.web ? '' : `<button class="icon ${ui.settings ? 'on' : ''}" data-act="settings" aria-label="Settings" aria-pressed="${!!ui.settings}" title="Settings">${I.sliders}</button>`}</div></header>`
+  const stamp = v.conn === 'live' && v.checkedAt ? ago(v.checkedAt, now) : v.conn === 'live' ? '' : v.conn === 'connecting' ? 'Connecting…' : v.checkedAt ? `Last data ${ago(v.checkedAt, now)}` : 'No data yet'
+  return `<header class="head"><h1>Adroit</h1><span class="ago num" data-t aria-live="off">${esc(stamp)}</span>
+<button class="icon" data-act="retry" aria-label="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}" title="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}">${I.refresh}</button>
+${ui.web ? `<button class="icon" data-act="theme" aria-label="Switch to ${ui.isLight ? 'dark' : 'light'} theme" title="Switch theme">${ui.isLight ? I.moon : I.sun}</button>` : `<button class="icon" data-act="settings" aria-label="Settings" aria-pressed="${!!ui.settings}" title="Settings">${I.sliders}</button>`}</header>`
 }
 
 function notice(v) {
   const [head, ...rest] = String(v.error || '').split('\n')
-  const btn = (txt) => `<button class="btn solid" data-act="retry">${I.refresh}<span>${esc(txt)}</span></button>`
-  if (v.conn === 'duo') return `<section class="note duo" data-k="note" role="status"><span class="spin" aria-hidden="true"></span><div><b>Approve the Duo push on your phone</b><p>The tunnel connects by itself once you approve; it can take up to a minute.</p></div></section>`
-  if (v.conn === 'duostop') return `<section class="note warn" data-k="note" role="alert"><div><b>Reconnect paused</b><p>Duo wasn’t approved twice in a row, so automatic reconnects stopped to avoid spamming your phone.</p></div>${btn('Reconnect (send Duo push)')}</section>`
-  if (v.conn === 'sshkey') return `<section class="note bad" data-k="note" role="alert"><div><b>SSH key not accepted</b><p>Duo is handled by the plugin, but the server must accept your key first.</p><pre>${esc(rest.filter((l) => !/^Then press/.test(l)).join('\n'))}</pre></div>${btn('I’ve set it up — Reconnect')}</section>`
-  if (v.conn === 'auth') return `<section class="note bad" data-k="note" role="alert"><div><b>Authentication problem</b><p>${esc(v.error)}</p></div>${btn('Reconnect')}</section>`
-  if (v.conn === 'offline') return `<section class="note warn" data-k="note" role="status"><div><b>Can’t reach the dashboard</b><p>${esc(head)}</p></div></section>`
+  const btn = (txt) => `<button class="btn" data-act="retry">${I.refresh}<span>${esc(txt)}</span></button>`
+  const box = (cls, role, title, body, extra = '') => `<section class="msg ${cls}" data-k="note" role="${role}"><h2>${esc(title)}</h2>${body}${extra}</section>`
+  if (v.conn === 'duo') return box('wait', 'status', 'Waiting for Duo approval', '<p class="note">Approve the Duo push on your phone. The tunnel connects by itself, which can take up to a minute.</p>')
+  if (v.conn === 'duostop') return box('warn', 'alert', 'Reconnect paused', '<p class="note">Duo was not approved twice in a row, so automatic reconnects stopped to avoid flooding your phone. Reconnect when you are ready to approve.</p>', btn('Reconnect and send a Duo push'))
+  if (v.conn === 'sshkey') return box('warn', 'alert', 'SSH key not accepted', `<p class="note">The plugin answers Duo for you, but the server must accept your key first.</p><pre>${esc(rest.filter((l) => !/^Then press/.test(l)).join('\n'))}</pre>`, btn('I have set it up, reconnect'))
+  if (v.conn === 'auth') return box('warn', 'alert', 'Authentication problem', `<p class="note">${esc(v.error)}</p>`, btn('Reconnect'))
+  if (v.conn === 'offline') return box('warn', 'status', 'Cannot reach the dashboard', `<p class="note">${esc(head)}. Showing the last data. It reconnects by itself; reconnect now if you want it sooner.</p>`, btn('Reconnect now'))
   return ''
-}
-
-function clusterCards(v, h, ui) {
-  const secs = RANGES[ui.range] ?? 900, step = h?.step ?? 10000
-  const c = v.cluster
-  const win = (a) => windowed(a, step, secs)
-  const cap = (vals, what) => { const s = stats(vals); return s ? `peak ${Math.round(s.peak)}% · avg ${Math.round(s.avg)}%` : `Collecting ${what} history…` }
-  const cpu = win(h?.cpu), mem = win(h?.mem), gpu = win(h?.gpu)
-  const out = []
-  if (c) {
-    out.push(card({ k: 'cpu', cls: 'cpu', label: 'CPU', side: `${c.cpuAlloc}/${c.cpuTotal} cores`, big: pct(c.cpuAlloc, c.cpuTotal) + '', unit: '%', vals: cpu, ymax: 100, caption: cap(cpu, 'CPU'), title: `${c.cpuAlloc} of ${c.cpuTotal} CPUs allocated · load ${c.load}` }))
-    out.push(card({ k: 'mem', cls: 'mem', label: 'Memory', side: gb(c.memAlloc), big: pct(c.memAlloc, c.memTotal) + '', unit: '%', vals: mem, ymax: 100, caption: cap(mem, 'memory'), title: `${gb(c.memAlloc)} of ${gb(c.memTotal)} allocated` }))
-    if (c.gpuTotal) {
-      const free = c.gpuTotal - c.gpuUsed
-      out.push(card({ k: 'gpu', cls: 'gpu', label: 'GPU', side: `${free} free`, big: pct(c.gpuUsed, c.gpuTotal) + '', unit: '%', vals: gpu, ymax: 100, caption: cap(gpu, 'GPU'), title: `${c.gpuUsed} of ${c.gpuTotal} GPUs in use` }))
-    }
-  }
-  return `<div class="cards">${out.join('')}</div>`
-}
-
-
-/** The cap to draw against: the QOS I use most (by share of its cap), else the largest cap I could use. */
-export function capFor(v, key, useKey) {
-  const q = (v.limits?.qos ?? []).filter((x) => x.caps[key] != null)
-  if (!q.length) return null
-  const active = q.filter((x) => x.use[useKey] > 0)
-  const pick = active.length ? active.reduce((a, b) => (b.use[useKey] / b.caps[key] > a.use[useKey] / a.caps[key] ? b : a)) : q.reduce((a, b) => (b.caps[key] > a.caps[key] ? b : a))
-  return { cap: pick.caps[key], qos: pick.name, used: pick.use[useKey] }
-}
-
-/** Two cards: my CPUs and my GPUs in use, each with its history line against the cap. */
-function myCards(v, h, ui) {
-  const secs = RANGES[ui.range] ?? 900, step = h?.step ?? 10000
-  const mk = (k, cls, label, now, key, useKey, series, unit) => {
-    const c = capFor(v, key, useKey)
-    const vals = windowed(series, step, secs)
-    const peak = vals.length ? Math.max(...vals) : 0
-    const ymax = Math.max(1, c ? c.cap : peak * 1.25)
-    const cap = c ? `${c.qos.replace(/^gpu-/, '')} · peak ${Math.round(peak)}` : vals.length ? `${ui.range} · peak ${Math.round(peak)}` : `Collecting ${label.toLowerCase()} history…`
-    return card({ k, cls, label, side: c ? `of ${c.cap}` : 'no cap', big: String(now), unit, vals, ymax, capLine: !!c, caption: cap,
-      title: c ? `${now} ${unit} in use · cap ${c.cap} in ${c.qos} (per-user limit)` : `${now} ${unit} in use` })
-  }
-  return `<section class="cards">${mk('mycpu', 'cpu', 'My CPUs', v.myCpus, 'cpu_pu', 'cpus', h?.myCpu, 'in use')}${mk('mygpu', 'gpu', 'My GPUs', v.myGpus, 'gpu_pu', 'gpus', h?.myGpu, 'in use')}</section>`
-}
-
-const hrs = (s) => (s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 2 * 86400 ? `${+(s / 3600).toFixed(1)} h` : `${+(s / 86400).toFixed(1)} d`)
-const fmtBand = (b) => (b ? `${hrs(b.min_s)} – ${hrs(b.max_s)}` : '')
-const cnt = (x, cap) => (cap == null ? `${x}` : `${x} / ${cap}`)
-
-/** One labelled limit bar: used vs cap (amber from 80 %, red at the cap). Without a cap, just the number. */
-function lim(label, used, cap, title) {
-  if (cap == null) return `<div class="lrow nocap"><span class="ln">${esc(label)}</span><span class="lb"></span><span class="lv num muted" data-t>${used} · no cap</span></div>`
-  const p = pct(used, cap)
-  return `<div class="lrow" title="${esc(title ?? '')}"><span class="ln">${esc(label)}</span>${bar(p, `${label}: ${used} of ${cap}`, `${used} of ${cap}`, 'lim', llevel((100 * used) / cap))}<span class="lv num" data-t>${used}<em> / ${cap}</em></span></div>`
-}
-/** Bars use llevel (80/100) instead of the usage levels, so pass the class explicitly. */
-function qosCard(q) {
-  const c = q.caps, u = q.use
-  const rows = [
-    c.cpu_pu != null || !q.gpu ? lim('CPUs', u.cpus, c.cpu_pu, 'CPUs held by my running jobs vs the per-user cap (MaxTRESPU)') : '',
-    q.gpu || c.gpu_pu != null ? lim('GPUs', u.gpus, c.gpu_pu, 'GPUs held by my running jobs vs the per-user cap (MaxTRESPU)') : '',
-    lim('Running jobs', u.running, c.jobs_pu, 'MaxJobsPerUser'),
-    lim('Submitted', u.submitted, c.submit_pu, 'MaxSubmitJobsPerUser (running + pending)'),
-    c.grp_cpu != null ? lim('Group CPUs', q.group.cpus, c.grp_cpu, 'Everyone’s running CPUs in this QOS vs the QOS group cap (GrpTRES), shared by all users') : ''
-  ].join('')
-  const per = [c.cpu_job != null ? `${c.cpu_job} CPUs/job` : '', c.node_job != null ? `${c.node_job} nodes/job` : '', c.node_pu != null ? `${c.node_pu} nodes total` : ''].filter(Boolean)
-  const worst = Math.max(...[[u.cpus, c.cpu_pu], [u.gpus, c.gpu_pu], [u.running, c.jobs_pu], [u.submitted, c.submit_pu]].filter(([, k]) => k != null).map(([x, k]) => (100 * x) / k), 0)
-  const busy = u.running + u.pending > 0
-  return `<details class="qcard ${llevel(worst)}" data-k="q-${esc(q.name)}" ${busy ? 'open' : ''}><summary><span class="qn">${esc(q.name)}</span>
-<span class="qband" title="Time limits observed on jobs in this QOS (the QOS is picked by the scheduler from the requested time limit)">${q.band ? esc(fmtBand(q.band)) : '—'}</span>
-<span class="qsum num" data-t>${busy ? `${u.running} running` : 'idle'}</span>${I.chevron}</summary>
-<div class="qbody">${rows}<div class="qmeta">${[...per, `priority ${q.prio}`, q.deny ? 'over-limit submits are rejected' : ''].filter(Boolean).map((x) => `<span class="chip">${esc(x)}</span>`).join('')}</div></div></details>`
-}
-
-function canRow(c, qmap) {
-  if (c.kind === 'gpu') {
-    const items = (c.items ?? []).map((i) => `<span class="gt ${i.can > 0 ? 'yes' : 'no'}" title="${esc(`${i.label}: ${i.free} free of ${i.total}; you could start ${i.can}`)}"><b class="num" data-t>${i.can}</b> ${esc(i.label.replace(/^MIG 3g\.20gb$/, 'MIG'))}</span>`).join('')
-    const note = c.head == null ? 'no per-user GPU cap' : `${c.head} left of ${qmap[c.qos]?.caps.gpu_pu} allowed`
-    return `<div class="can ${c.can_total > 0 ? 'yes' : 'no'}" data-k="can-${esc(c.qos)}"><div class="can-h"><span class="qn">${esc(c.qos)}</span><span class="can-n num" data-t><b>${c.can_total}</b> GPU${c.can_total === 1 ? '' : 's'} now</span></div><div class="can-d">${items}<span class="muted">${esc(note)}</span></div></div>`
-  }
-  const why = { qos: 'your QOS cap', group: 'group cap', jobs: 'jobs cap', cluster: 'free CPUs' }[c.limiting] ?? ''
-  const jobNote = c.can_job < c.can ? ` · ≤${c.can_job}/job` : ''
-  return `<div class="can one ${c.can > 0 ? 'yes' : 'no'}" data-k="can-${esc(c.qos)}" title="${esc(`${c.free} CPUs free on ${c.partition}; your remaining QOS headroom ${c.head ?? '–'}; limited by ${why}${jobNote}`)}"><span class="qn">${esc(c.qos)}</span><span class="can-d muted">by ${esc(why)}</span><span class="can-n num" data-t><b>${c.can}</b> CPUs</span></div>`
-}
-
-const KIND = { own: ['Your limit', 'warn'], group: ['Group cap', 'info'], cluster: ['Cluster busy', ''], held: ['Held', ''] }
-
-function limitsTab(v) {
-  const L = v.limits
-  if (!L) return empty('Limits load on the first poll (they are refreshed every 10 minutes).')
-  const qmap = Object.fromEntries(L.qos.map((q) => [q.name, q]))
-  const best = L.can.filter((c) => (c.kind === 'gpu' ? c.can_total : c.can) > 0)
-  const blocked = L.blocked.length ? `<div class="sec">Pending jobs</div>${L.blocked.map((b) => `<div class="blk" data-k="b-${esc(b.id)}"><span class="pill ${KIND[b.kind][1]}">${KIND[b.kind][0]}</span><span class="bn" title="${esc(b.name)}">${esc(b.name || '#' + b.id)}</span><span class="bq muted">${esc(b.qos)} · ${esc(b.why)}</span></div>`).join('')}` : ''
-  const fs = L.fairshare
-  const hint = fs ? `<p class="hint">Fairshare <b class="num">${fs.value.toFixed(2)}</b> (account ${esc(fs.account)}) · higher means your pending jobs start sooner. Priority also favours QOS test &gt; short &gt; medium &gt; long.</p>` : ''
-  return `<div class="sec">What I can start now</div>${L.can.map((c) => canRow(c, qmap)).join('') || empty('No data yet.')}${best.length ? '' : '<p class="hint">Nothing can start immediately right now.</p>'}${blocked}
-<div class="sec">My limits by QOS <span class="sec-s">· observed time limits</span></div>${L.qos.map(qosCard).join('')}${hint}`
-}
-
-function statusRow(v, now) {
-  const c = v.cluster
-  const idle = c ? (c.buckets.idle ?? 0) : 0
-  return `<div class="statusrow"><span class="st"><i class="sd ok"></i><span class="num" data-t>${v.running}</span> running</span><span class="st"><i class="sd warn"></i><span class="num" data-t>${v.pending}</span> pending</span>${c ? `<span class="st" title="Nodes with no jobs"><i class="sd hollow"></i><span class="num" data-t>${idle}</span> idle</span>` : ''}<span class="ago" data-t title="Last poll of the cluster">${v.checkedAt ? esc(ago(v.checkedAt, now)) : '—'}</span></div>`
-}
-
-function tabs(ui) {
-  const t = TABS.map(([k, l]) => `<button class="seg-b ${ui.tab === k ? 'on' : ''}" data-act="tab" data-v="${k}" aria-pressed="${ui.tab === k}">${l}</button>`).join('')
-  const sc = ['mine', 'all'].map((s) => `<button class="seg-b ${ui.scope === s ? 'on' : ''}" data-act="scope" data-v="${s}" aria-pressed="${ui.scope === s}">${s === 'mine' ? 'Mine' : 'All'}</button>`).join('')
-  return `<div class="tabbar"><div class="seg" role="tablist" aria-label="Details">${t}</div></div>${['jobs', 'gpu'].includes(ui.tab) ? `<div class="scoperow" data-k="scope"><div class="seg sm" role="group" aria-label="Scope">${sc}</div></div>` : ''}`
-}
-
-function jobCard(j, now) {
-  const run = j.state === 'RUNNING'
-  const lim = parseLimit(j.limit)
-  const el = run && j.startMs ? (now - j.startMs) / 1000 : null
-  const used = el !== null && lim ? pct(el, lim) : null
-  const chips = [j.cpus ? `${j.cpus} CPU` : '', j.mem && j.mem !== 'N/A' ? j.mem : '', j.gpus ? `${j.gpus} GPU` : '', j.partition].filter(Boolean)
-  return `<article class="job ${j.flash ? 'flash' : ''}" data-k="job-${esc(j.id)}">
-<div class="job-h"><span class="job-n" title="${esc(j.name)} (#${esc(j.id)})">${esc(j.name || '(unnamed)')}</span><span class="pill ${esc(j.state)}">${esc(j.state.replace(/_/g, ' '))}</span></div>
-${used !== null ? `<div class="job-p">${bar(used, `${j.name} time used`, `${dur(el)} of ${j.limit}`, 'thin')}<span class="rem num" data-t>${esc(dur(Math.max(0, lim - el)))} left</span></div>` : ''}
-${!run && j.reason ? `<div class="reason">Waiting · ${esc(j.reason)}</div>` : ''}
-<div class="chips">${chips.map((c) => `<span class="chip">${esc(c)}</span>`).join('')}<span class="chip id">#${esc(j.id)}</span></div></article>`
-}
-
-/** Web only: my jobs that finished in the last 24 h (from sacct). */
-function recentJobs(v) {
-  if (!v.recent?.length) return ''
-  const eff = (x) => (x === null || x === undefined ? '' : ` · ${Math.round(x)}% CPU eff`)
-  return `<div class="sec">Finished in the last 24 h</div>${v.recent.map((r) => `<div class="recent" data-k="r-${esc(r.id)}"><span class="job-n" title="${esc(r.name)}">${esc(r.name)} <span class="muted">#${esc(r.id)}</span></span><span class="muted num">${esc(r.elapsed)}${esc(eff(r.cpuEff))}</span><span class="pill ${esc(r.state)}">${esc(r.state)}</span></div>`).join('')}`
-}
-const empty = (txt) => `<div class="empty">${I.empty}<span>${esc(txt)}</span></div>`
-
-/** Rows of "name | bar | numbers", used by the CPU / Memory / GPU tabs. */
-function usageRow(k, name, p, label, numbers, title) {
-  return `<div class="urow" data-k="u-${esc(k)}" title="${esc(title ?? '')}"><span class="un ${name === 'memory' ? 'sub' : ''}">${esc(name)}</span>${bar(p, label, title ?? numbers, 'thin')}<span class="uv num" data-t>${esc(numbers)}</span></div>`
-}
-
-function tabBody(v, h, ui, now) {
-  const mineJobs = v.jobs.filter((j) => j.state === 'RUNNING')
-  if (ui.tab === 'jobs') {
-    if (ui.scope === 'mine') return (v.jobs.map((j) => jobCard(j, now)).join('') || empty('Nothing in the queue right now.')) + recentJobs(v)
-    return v.parts.map((p) => `<div class="prow" data-k="q-${esc(p.name)}"><span class="pname">${esc(p.name)}</span><span class="q num" data-t><b>${p.running}</b> running</span><span class="q num" data-t><b>${p.pending}</b> waiting</span></div>`).join('') || empty('No partitions.')
-  }
-  if (ui.tab === 'limits') return limitsTab(v)
-  if (ui.tab === 'cluster') {
-    const rows = v.parts.map((p) => usageRow('c' + p.name, p.name, pct(p.cpuAlloc, p.cpuTotal), `${p.name} CPU`, `${p.cpuAlloc}/${p.cpuTotal} CPU`, `${p.cpuAlloc} of ${p.cpuTotal} CPUs · ${p.idleNodes}/${p.nodes} nodes with free CPUs`)
-      + usageRow('m' + p.name, 'memory', pct(p.memAlloc, p.memTotal), `${p.name} memory`, gb(p.memAlloc), `${gb(p.memAlloc)} of ${gb(p.memTotal)}`)).join('')
-    return `${clusterCards(v, h, ui)}<div class="sec">Partitions</div>${rows || empty('No partitions.')}`
-  }
-  if (ui.tab === 'gpu') {
-    const secs = RANGES[ui.range] ?? 900, step = h?.step ?? 10000
-    const types = v.gpus.map((g) => {
-      const vals = windowed(h?.types?.[g.label], step, secs)
-      const s = stats(vals)
-      return card({ k: 'g-' + g.label, cls: g.free > 0 ? 'gtype free' : 'gtype full', label: g.label, side: g.queue > 0 ? `queue ${g.queue}` : 'no queue', big: g.free > 0 ? String(g.free) : 'full', unit: g.free > 0 ? 'free' : '', vals, ymax: 100, caption: `${g.used}/${g.total} in use${s ? ` · peak ${Math.round(s.peak)}%` : ''}`, title: `${g.label}: ${g.used} of ${g.total} in use` })
-    }).join('')
-    const list = ui.scope === 'mine'
-      ? (mineJobs.filter((j) => j.gpus).map((j) => `<div class="prow" data-k="mg-${esc(j.id)}" title="${esc(j.name)}"><span class="pname">${esc(j.name)}</span><span class="q num"><b>${j.gpus}</b> GPU</span><span class="q">${esc(j.qos)}</span></div>`).join('') || empty('No running job uses a GPU.'))
-      : v.parts.filter((p) => p.gpuTotal).map((p) => usageRow(p.name, p.name, pct(p.gpuUsed, p.gpuTotal), `${p.name} GPU`, `${p.gpuUsed}/${p.gpuTotal}`, `${p.gpuUsed} of ${p.gpuTotal} GPUs in use`)).join('')
-    return `<div class="cards">${types || empty('No GPU partitions.')}</div>${list}`
-  }
-  // nodes, grouped by partition
-  if (!v.nodeList.length) return empty('No node data yet.')
-  const groups = new Map()
-  for (const n of v.nodeList) { const k = n.partitions.split(',')[0]; groups.set(k, [...(groups.get(k) ?? []), n]) }
-  const dotFor = (n) => (n.bad ? 'down' : n.state.startsWith('idle') ? 'idle' : n.state.startsWith('mix') ? 'mixed' : 'alloc')
-  return [...groups].map(([part, list]) => `<div class="ngroup" data-k="ng-${esc(part)}"><div class="ng-h">${esc(part)}</div>${list.map((n) => `<div class="nrow" data-k="n-${esc(n.name)}" title="${esc(n.name)} · ${esc(n.state)} · CPU ${n.cpuAlloc}/${n.cpuTotal} · load ${n.load} · mem ${gb(n.memAlloc)}/${gb(n.memTotal)}">
-<i class="sd ${dotFor(n)}"></i><span class="nn">${esc(n.name)}</span>${bar(pct(n.cpuAlloc, n.cpuTotal), `${n.name} CPU`, `CPU ${n.cpuAlloc}/${n.cpuTotal}`, 'micro')}${bar(pct(n.memAlloc, n.memTotal), `${n.name} memory`, `Memory ${gb(n.memAlloc)}/${gb(n.memTotal)}`, 'micro')}<span class="ng">${esc(n.gpus.replace(/MIG 3g\.20gb/, 'MIG'))}</span></div>`).join('')}</div>`).join('')
 }
 
 function settings(v, ui) {
   if (!ui.settings || ui.web) return ''
-  return `<section class="panel-set" data-k="set"><label class="check"><input type="checkbox" data-act="notify" ${v.notify ? 'checked' : ''}> Notify on my job state changes</label>
-<div class="tok"><input type="password" id="tok" placeholder="${v.hasToken ? 'Token saved — paste to replace' : 'Dashboard token'}" aria-label="Dashboard token" autocomplete="off"><button class="btn solid" data-act="token">Save</button></div>
-<p class="hint">SSH host, user, port, key file and Duo options are in Settings → Adroit Monitor.</p></section>`
+  return `<section class="set" data-k="set"><h2>Settings</h2><label><input type="checkbox" data-act="notify" ${v.notify ? 'checked' : ''}> Notify me when a job changes state</label>
+<div class="tok"><input type="password" id="tok" name="dashboard-token" placeholder="${v.hasToken ? 'Token saved. Paste to replace…' : 'Dashboard token…'}" aria-label="Dashboard token" autocomplete="off" spellcheck="false"><button class="btn" data-act="token">Save token</button></div>
+<p class="note">SSH host, user, port, key file and Duo options are in Settings, Adroit Monitor.</p></section>`
 }
 
 function footer(v, ui) {
-  const mode = v.conn === 'live' ? (v.tunnel || `via ${v.transport}`) : (v.tunnel || v.conn)
-  return `<footer class="foot"><span class="mode" title="${esc(v.tunnel)}">${esc(mode)}</span>${ui.web ? '<span><a href="classic" title="Tables, finished-job stats, wait estimates">Classic view</a> <button class="btn ghost" data-act="retry">' + I.refresh + '<span>Refresh</span></button></span>' : `<button class="btn ghost" data-act="retry" title="Reconnect now (sends a Duo push)">${I.refresh}<span>Reconnect</span></button>`}</footer>`
+  if (!ui.web) return ''
+  return `<footer class="foot"><span class="note">${esc(v.tunnel || '')}</span><a class="note" href="classic">Classic view with finished-job stats</a></footer>`
 }
 
 export function render(v, h, ui, now = Date.now()) {
-  if (!v) return `<div class="boot"><span class="spin"></span> Connecting…</div>`
-  return `${header(v, ui, now)}${settings(v, ui)}${notice(v)}${v.limits || v.cluster ? myCards(v, h, ui) + statusRow(v, now) : ''}${tabs(ui)}<section class="body" data-k="body-${ui.tab}-${ui.scope}">${tabBody(v, h, ui, now)}</section>${footer(v, ui)}`
+  if (!v) return `<div class="boot">Connecting…</div>`
+  const hasData = !!(v.limits || v.cluster || v.jobs.length)
+  const stale = v.conn !== 'live' && v.conn !== 'connecting'
+  const sections = hasData || v.conn === 'live' ? { can: canStart(v), jobs: myJobs(v, ui, now), qos: byLimit(v), cluster: cluster(v, h, ui) } : null
+  const wrap = (html) => `<div class="wrap ${stale ? 'stale' : ''}" data-k="wrap">${html}</div>`
+  const body = sections
+    ? ui.web
+      ? `<div class="cols"><div class="col">${sections.can}${sections.jobs}</div><div class="col">${sections.qos}${sections.cluster}</div></div>`
+      : `${sections.can}${sections.jobs}${sections.qos}${sections.cluster}`
+    : ''
+  return `${header(v, ui, now)}${settings(v, ui)}${notice(v)}${body ? wrap(body) : ''}${footer(v, ui)}`
 }

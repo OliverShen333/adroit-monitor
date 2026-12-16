@@ -15,8 +15,21 @@ html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-mute
 import { history } from '/plugin/dev/mock.js'
 const q = new URLSearchParams(location.search)
 try { localStorage.setItem('adroit-web-hist', JSON.stringify(history())) } catch {}
-try { localStorage.setItem('adroit-web-ui', JSON.stringify({ range: q.get('range') || '15m', tab: q.get('tab') || 'limits', scope: 'mine', theme: q.get('theme') || 'dark' })) } catch {}
+try { localStorage.setItem('adroit-web-ui', JSON.stringify({ theme: q.get('theme') || 'dark' })) } catch {}
 </script>
-<script type="module" src="/static/app.js"></script>
+<script type="module">
+// ?state=nojobs|near|duo|offline renders the mock ViewState (same renderer, web layout); no state = live-derived snapshot through app.js.
+const q = new URLSearchParams(location.search), st = q.get('state')
+const light = (q.get('theme') || 'dark') === 'light'
+document.documentElement.classList.add(light ? 'light' : 'dark')
+if (!st) await import('/static/app.js')
+else {
+  const { scenario, history } = await import('/plugin/dev/mock.js')
+  const { render } = await import('/plugin/src/panel/render.js'), { patch } = await import('/plugin/src/panel/morph.js')
+  const v = scenario(st)
+  v.recent = [{ id: '411800', name: 'preprocess-shards', state: 'COMPLETED', elapsed: '01:12:40', cpuEff: 71.2 }, { id: '411790', name: 'train-baseline', state: 'FAILED', elapsed: '00:04:12', cpuEff: 12 }]
+  patch(document.getElementById('app'), render(v, history(), { web: true, isLight: light }, Date.now()))
+}
+</script>
 <script type="module">if (new URLSearchParams(location.search).get('open')) document.querySelectorAll('details').forEach((d) => (d.open = true))</script>
 </body></html>
