@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Adroit panel harness</title>
+<link rel="stylesheet" href="/plugin/src/panel/panel.css">
+<style>
+/* Stand-ins for the theme variables Orca exposes to panels */
+:root { --orca-foreground: #e6e6e6; --orca-background: #1b1c1f; --orca-muted-foreground: #9a9ca3; --orca-ring: #7aa7e8; --orca-input: #3a3c42; }
+html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-muted-foreground: #5f6168; --orca-ring: #3b78d4; --orca-input: #d4d6dc; }
+</style>
+<script>if (new URLSearchParams(location.search).get('still')) document.write('<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')</script></head>
+<body><div id="app"></div>
+<script type="module">
+import { scenario, history } from '/plugin/dev/mock.js'
+const q = new URLSearchParams(location.search)
+const theme = q.get('theme') || 'dark'
+document.documentElement.classList.add(theme)
+try { localStorage.setItem('adroit-ui', JSON.stringify({ range: q.get('range') || '15m', tab: q.get('tab') || 'limits', scope: q.get('scope') || 'mine', theme })) } catch {}
+const state = scenario(q.get('state') || 'live2'), hist = history()
+window.orca = { on() {}, plugin: { request: async (m) => (m === 'history.get' ? hist : m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
+</script>
+<script type="module" src="/plugin/src/panel/panel.js"></script>
+<script type="module">
+const q = new URLSearchParams(location.search)
+setTimeout(() => { if (q.get('settings')) document.querySelector('[data-act=settings]')?.click(); if (q.get('open')) document.querySelectorAll('details').forEach((d) => (d.open = true)) }, 0)
+</script></body></html>

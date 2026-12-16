@@ -13,6 +13,7 @@ export interface JobView {
   /** Elapsed share of the time limit, 0-100, or null when unknown/pending. */
   usedPct: number | null
   limit: string
+  qos: string
   cpus: number
   mem: string
   flash: boolean
@@ -31,6 +32,42 @@ export interface ClusterView {
   gpuUsed: number; gpuTotal: number; load: number; buckets: Record<string, number>
 }
 
+/** Cluster-use history, one sample per `step` ms, oldest first (ring buffer, up to 3 h). null = no data then. */
+export interface HistoryData {
+  step: number
+  cpu: (number | null)[]
+  mem: (number | null)[]
+  gpu: (number | null)[]
+  /** Number of my running jobs. */
+  mine: (number | null)[]
+  /** CPUs / GPUs my running jobs hold. */
+  myCpu: (number | null)[]
+  myGpu: (number | null)[]
+  /** Percent used per GPU type label. */
+  types: Record<string, (number | null)[]>
+}
+
+/** One QOS I may use: per-user caps vs my usage, plus group usage (from the server's `limits` section). */
+export interface QosView {
+  name: string; prio: number; gpu: boolean; deny: boolean
+  caps: { cpu_pu: number | null; gpu_pu: number | null; node_pu: number | null; jobs_pu: number | null; submit_pu: number | null; cpu_job: number | null; node_job: number | null; grp_cpu: number | null; grp_gpu: number | null }
+  use: { cpus: number; gpus: number; running: number; submitted: number; pending: number }
+  group: { cpus: number; gpus: number; running: number; pending: number }
+  /** Observed time-limit band of jobs in this QOS (seconds); the QOS is assigned server-side from the requested time limit. */
+  band: { min_s: number; max_s: number; n: number } | null
+}
+export interface CanView {
+  qos: string; partition: string; kind: 'gpu' | 'cpu'; head: number | null; jobs_head: number | null; sub_head: number | null
+  items?: { label: string; total: number; free: number; can: number }[]; can_total?: number
+  free?: number; group_head?: number | null; can?: number; can_job?: number; limiting?: string
+}
+export interface BlockedView { id: string; name: string; qos: string; kind: 'own' | 'group' | 'cluster' | 'held'; why: string; reason: string }
+export interface LimitsView {
+  account: string; qos: QosView[]; can: CanView[]; blocked: BlockedView[]; at: number
+  partitions: { name: string; maxtime: string; qos: string; nodes: number; cpus: number; default: boolean }[]
+  fairshare: { value: number; account: string } | null
+}
+
 export interface ViewState {
   conn: Conn
   transport: string
@@ -44,6 +81,11 @@ export interface ViewState {
   parts: PartView[]
   nodeList: NodeView[]
   cluster: ClusterView | null
+  /** My limits vs usage, what I can start now (null until the server has polled limits). */
+  limits: LimitsView | null
+  /** CPUs / GPUs held by my running jobs. */
+  myCpus: number
+  myGpus: number
   /** Epoch ms (client clock) of the last poll the server reported. */
   checkedAt: number | null
   lastChangeAt: number | null
@@ -51,18 +93,18 @@ export interface ViewState {
   hasToken: boolean
   /** Tunnel status line, '' when not using the tunnel path. */
   tunnel: string
-  /** Last ~30 min of cluster use, percent, oldest first (at most 360 points). */
-  history: { cpu: number[]; gpu: number[] }
 }
 
 declare module 'orca' {
   interface PluginRequests {
     'state.get': { output: ViewState }
     'retry': { output: ViewState }
+    'history.get': { output: HistoryData }
     'token.set': { input: { token: string }; output: { ok: boolean } }
     'notify.set': { input: { on: boolean }; output: { ok: boolean } }
   }
   interface PluginPanelEvents {
     'state.changed': ViewState
+    'history.changed': HistoryData
   }
 }

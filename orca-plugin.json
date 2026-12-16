@@ -2,10 +2,10 @@
   "manifestVersion": 2,
   "id": "adroit-monitor",
   "name": "Adroit Monitor",
-  "version": "0.4.0",
-  "description": "Live Slurm status for Princeton Adroit: my jobs, free GPUs and queues in the right sidebar, with a status bar item and job notifications.",
+  "version": "0.5.0",
+  "description": "Live Slurm status for Princeton Adroit: my QOS limits and what I can start now, my jobs, GPUs and cluster load in the right sidebar, with a status bar item and job notifications.",
   "engines": {
-    "orca": ">=1.4.259"
+    "orca": ">=1.4.291"
   },
   "execution": "trusted-worker",
   "pluginApi": 1,
@@ -16,18 +16,20 @@
         "id": "adroit",
         "title": "Adroit",
         "icon": "gauge",
-        "entry": "src/panel.tsx",
-        "ui": "components"
+        "entry": "src/panel/panel.html",
+        "ui": "html",
+        "whenHidden": "keep"
       }
     ],
     "commands": [
       {
         "id": "open",
-        "title": "Adroit Monitor: Show panel"
+        "title": "Adroit Monitor: Toggle right sidebar",
+        "action": "sidebar.right.toggle"
       },
       {
         "id": "reconnect",
-        "title": "Adroit Monitor: Reconnect"
+        "title": "Adroit Monitor: Reconnect (sends Duo push)"
       }
     ],
     "statusBarItems": [
@@ -43,15 +45,13 @@
       {
         "key": "transport",
         "title": "Data path",
-        "description": "auto = the plugin runs its own SSH tunnel (key + Duo push) and reads the dashboard over HTTP. terminal/ssh/http are fallbacks.",
+        "description": "auto = tunnel: the plugin runs its own SSH tunnel (key + Duo push) and reads the dashboard over HTTP. http = read a URL you forward yourself.",
         "type": "string",
         "default": "auto",
         "enum": [
           "auto",
           "tunnel",
-          "terminal",
-          "http",
-          "ssh"
+          "http"
         ]
       },
       {
@@ -64,7 +64,7 @@
       {
         "key": "sshHost",
         "title": "SSH host",
-        "description": "Adroit login host for the tunnel (and the ssh feed fallback).",
+        "description": "Adroit login host for the SSH tunnel.",
         "type": "string",
         "default": "adroit.princeton.edu"
       },
@@ -113,13 +113,6 @@
         "default": "push"
       },
       {
-        "key": "workspaceHint",
-        "title": "Adroit workspace (terminal path)",
-        "description": "Text matched against workspace path and name on the paired server. Empty picks the first workspace on a paired server whose path contains adroit-monitor.",
-        "type": "string",
-        "default": ""
-      },
-      {
         "key": "notify",
         "title": "Notify on my job state changes",
         "type": "boolean",
@@ -139,18 +132,6 @@
     },
     {
       "kind": "notifications:show"
-    },
-    {
-      "kind": "workspace:read"
-    },
-    {
-      "kind": "workspace:write"
-    },
-    {
-      "kind": "terminal:send"
-    },
-    {
-      "kind": "terminal:read"
     }
   ]
 }

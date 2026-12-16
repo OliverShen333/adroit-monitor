@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Adroit web harness</title>
+<script type="importmap">{"imports":{"/static/assets/render.js":"/plugin/src/panel/render.js","/static/assets/morph.js":"/plugin/src/panel/morph.js"}}</script>
+<style>
+:root { --orca-foreground: #e6e6e6; --orca-background: #1b1c1f; --orca-muted-foreground: #9a9ca3; --orca-ring: #7aa7e8; --orca-input: #3a3c42; }
+html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-muted-foreground: #5f6168; --orca-ring: #3b78d4; --orca-input: #d4d6dc; }
+</style>
+<link rel="stylesheet" href="/plugin/src/panel/panel.css"><link rel="stylesheet" href="/static/web.css">
+<script>if (new URLSearchParams(location.search).get('still')) document.write('<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')</script>
+</head><body class="web"><div id="app"></div><pre id="dbg" style="color:#f88;white-space:pre-wrap"></pre>
+<script>window.addEventListener('error',e=>{document.getElementById('dbg').textContent+=e.message+' '+(e.filename||'')+':'+e.lineno+'\n'});window.addEventListener('unhandledrejection',e=>{document.getElementById('dbg').textContent+='rej '+e.reason+'\n'})</script>
+<script src="/plugin/dev/mock-snapshot.js"></script>
+<script type="module">
+import { history } from '/plugin/dev/mock.js'
+const q = new URLSearchParams(location.search)
+try { localStorage.setItem('adroit-web-hist', JSON.stringify(history())) } catch {}
+try { localStorage.setItem('adroit-web-ui', JSON.stringify({ range: q.get('range') || '15m', tab: q.get('tab') || 'limits', scope: 'mine', theme: q.get('theme') || 'dark' })) } catch {}
+</script>
+<script type="module" src="/static/app.js"></script>
+<script type="module">if (new URLSearchParams(location.search).get('open')) document.querySelectorAll('details').forEach((d) => (d.open = true))</script>
+</body></html>

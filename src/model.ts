@@ -1,5 +1,5 @@
 // Pure logic: merge dashboard data, build the compact view, detect job transitions.
-import type { ClusterView, GpuView, JobView, NodeView, PartView, ViewState } from './protocol'
+import type { ClusterView, GpuView, HistoryData, JobView, NodeView, PartView, ViewState } from './protocol'
 
 /** "1-00:00:00" / "4:00:00" / "30:00" -> seconds. */
 export function parseLimit(l: string): number | null {
@@ -13,20 +13,35 @@ function usedPct(j: any, mineAt: number, now: number): number | null {
   return Math.min(100, Math.round(((j.elapsed_s + Math.max(0, now - mineAt) / 1000) / lim) * 100))
 }
 
-/** Rolling cluster-use samples (percent), at most `max` points, no extra Slurm calls. */
+/** Rolling samples (ring buffer, default 3 h at 10 s). Fed from data the worker already has: no extra Slurm calls. */
 export class History {
-  cpu: number[] = []
-  gpu: number[] = []
+  cpu: (number | null)[] = []
+  mem: (number | null)[] = []
+  gpu: (number | null)[] = []
+  mine: (number | null)[] = []
+  myCpu: (number | null)[] = []
+  myGpu: (number | null)[] = []
+  types: Record<string, (number | null)[]> = {}
   private last = 0
-  constructor(private max = 360, private every = 5000) {}
-  load(v: any): void { if (v && Array.isArray(v.cpu) && Array.isArray(v.gpu)) { this.cpu = v.cpu.slice(-this.max); this.gpu = v.gpu.slice(-this.max) } }
-  /** Returns true when a sample was added. */
-  sample(c: ClusterView | null, now = Date.now()): boolean {
-    if (!c || now - this.last < this.every) return false
+  constructor(private max = 1080, readonly step = 10000) {}
+  get length(): number { return this.cpu.length }
+  data(): HistoryData { return { step: this.step, cpu: this.cpu, mem: this.mem, gpu: this.gpu, mine: this.mine, myCpu: this.myCpu, myGpu: this.myGpu, types: this.types } }
+  load(v: any): void {
+    if (!v || !Array.isArray(v.cpu) || v.step !== this.step) return
+    this.cpu = v.cpu.slice(-this.max); this.mem = (v.mem ?? []).slice(-this.max); this.gpu = (v.gpu ?? []).slice(-this.max); this.mine = (v.mine ?? []).slice(-this.max)
+    this.myCpu = (v.myCpu ?? []).slice(-this.max); this.myGpu = (v.myGpu ?? []).slice(-this.max)
+    this.types = Object.fromEntries(Object.entries(v.types ?? {}).map(([k, a]: any) => [k, a.slice(-this.max)]))
+  }
+  /** Returns true when a sample was added (at most one per `step`). */
+  sample(c: ClusterView | null, gpus: GpuView[], running: number, mine: { cpus: number; gpus: number }, now = Date.now()): boolean {
+    if (!c || now - this.last < this.step) return false
     this.last = now
-    this.cpu.push(c.cpuTotal ? Math.round((100 * c.cpuAlloc) / c.cpuTotal) : 0)
-    this.gpu.push(c.gpuTotal ? Math.round((100 * c.gpuUsed) / c.gpuTotal) : 0)
-    if (this.cpu.length > this.max) { this.cpu.shift(); this.gpu.shift() }
+    const p = (a: number, t: number) => (t ? Math.round((1000 * a) / t) / 10 : 0)
+    this.cpu.push(p(c.cpuAlloc, c.cpuTotal)); this.mem.push(p(c.memAlloc, c.memTotal)); this.gpu.push(p(c.gpuUsed, c.gpuTotal)); this.mine.push(running); this.myCpu.push(mine.cpus); this.myGpu.push(mine.gpus)
+    const n = this.cpu.length
+    for (const g of gpus) { const a = (this.types[g.label] ??= new Array(n - 1).fill(null)); a.push(p(g.used, g.total)) }
+    for (const [k, a] of Object.entries(this.types)) if (a.length < n) a.push(null)
+    if (n > this.max) { for (const a of [this.cpu, this.mem, this.gpu, this.mine, this.myCpu, this.myGpu, ...Object.values(this.types)]) a.shift() }
     return true
   }
 }
@@ -38,7 +53,7 @@ type Json = any
 
 /** Accumulated dashboard sections (same shape as /api/snapshot). */
 export class Monitor {
-  data: { mine: Json; fast: Json; slow: Json; errors: Json } = { mine: null, fast: null, slow: null, errors: {} }
+  data: { mine: Json; fast: Json; slow: Json; limits: Json; errors: Json } = { mine: null, fast: null, slow: null, limits: null, errors: {} }
   user = ''
   /** Server `polled.mine` mapped to the client clock (ms), or the receipt time. */
   checkedAt: number | null = null
@@ -52,7 +67,7 @@ export class Monitor {
     const sections = msg.sections ?? msg
     const meta = msg.meta ?? msg
     const changed: string[] = []
-    for (const k of ['mine', 'fast', 'slow', 'errors'] as const) {
+    for (const k of ['mine', 'fast', 'slow', 'limits', 'errors'] as const) {
       if (sections[k] === undefined || sections[k] === null) continue
       if (JSON.stringify(strip(this.data[k])) !== JSON.stringify(strip(sections[k]))) changed.push(k)
       if (k === 'mine') this.mineAt = now
@@ -96,7 +111,7 @@ export class Monitor {
       id: String(j.id), name: String(j.name ?? ''), state: String(j.state), reason: j.reason && j.reason !== 'None' ? String(j.reason) : '',
       partition: String(j.partition ?? ''), gpus: Number(j.gpus) || 0,
       startMs: j.state === 'RUNNING' && typeof j.elapsed_s === 'number' ? this.mineAt - j.elapsed_s * 1000 : null,
-      usedPct: usedPct(j, this.mineAt, now), limit: String(j.limit ?? ''), cpus: Number(j.cpus) || 0, mem: String(j.mem ?? ''),
+      usedPct: usedPct(j, this.mineAt, now), limit: String(j.limit ?? ''), qos: String(j.qos ?? ''), cpus: Number(j.cpus) || 0, mem: String(j.mem ?? ''),
       flash: (this.flash.get('job:' + j.id) ?? 0) > now
     }))
   }
@@ -148,11 +163,13 @@ export class Monitor {
     return s && FINAL.includes(s) ? s : null
   }
 
-  view(base: Pick<ViewState, 'conn' | 'transport' | 'error' | 'notify' | 'hasToken' | 'tunnel' | 'history'>, now = Date.now()): ViewState {
+  view(base: Pick<ViewState, 'conn' | 'transport' | 'error' | 'notify' | 'hasToken' | 'tunnel'>, now = Date.now()): ViewState {
     for (const [k, t] of this.flash) if (t <= now) this.flash.delete(k)
     const jobs = this.jobs(now)
     return {
       ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
+      limits: this.data.limits ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
+      myGpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.gpus, 0),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,
       checkedAt: this.checkedAt, lastChangeAt: this.lastChangeAt
     }

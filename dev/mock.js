@@ -1,0 +1,51 @@
+// Mock ViewState / history for the panel harness (shapes from src/protocol.ts). Job names are invented.
+const now = Date.now()
+const QOS = (name, prio, caps, use, group, band, gpu = false, deny = false) => ({ name, prio, gpu, deny, caps: { cpu_pu: null, gpu_pu: null, node_pu: null, jobs_pu: null, submit_pu: null, cpu_job: null, node_job: null, grp_cpu: null, grp_gpu: null, ...caps }, use: { cpus: 0, gpus: 0, running: 0, submitted: 0, pending: 0, ...use }, group: { cpus: 0, gpus: 0, running: 0, pending: 0, ...group }, band })
+const H = 3600
+function limits(o = {}) {
+  const gpuUse = o.gpuUse ?? { gpus: 1, cpus: 4, running: 1, submitted: 1 }
+  const q = [
+    QOS('test', 5000, { cpu_pu: 80, node_pu: 5, jobs_pu: 2, submit_pu: 10 }, {}, { pending: 2 }, { min_s: 60, max_s: 900, n: 1921 }),
+    QOS('short', 100, { cpu_pu: 80, jobs_pu: 32, submit_pu: 100 }, {}, { cpus: 168, running: 45, pending: 23 }, { min_s: 120, max_s: 4 * H, n: 15959 }),
+    QOS('medium', 10, { cpu_pu: 64, jobs_pu: 8, submit_pu: 100, cpu_job: 64, node_job: 5, grp_cpu: 200 }, o.mediumUse ?? { cpus: 52, running: 6, submitted: 6 }, { cpus: 35 + 52, running: 19, pending: 13 }, { min_s: 2.5 * H, max_s: 24 * H, n: 480 }),
+    QOS('long', 0, { cpu_pu: 48, jobs_pu: 4, submit_pu: 100, cpu_job: 40, node_job: 4, grp_cpu: 130 }, {}, { cpus: 54, running: 12, pending: 6 }, { min_s: 86340, max_s: 168 * H, n: 19 }),
+    QOS('gpu-test', 1000, { submit_pu: 10 }, {}, { pending: 1 }, { min_s: 900, max_s: 900, n: 1 }, true),
+    QOS('gpu-short', 100, { gpu_pu: 4, submit_pu: 100 }, o.gpuShort ?? gpuUse, { cpus: 28, gpus: 7, running: 4, pending: 56 }, { min_s: 1800, max_s: 4 * H, n: 61 }, true, true),
+    QOS('gpu-medium', 10, { gpu_pu: 2, submit_pu: 100 }, o.gpuMedium ?? {}, { cpus: 40, gpus: 6, running: 6, pending: 25 }, { min_s: 2 * H, max_s: 24 * H, n: 31 }, true, true),
+    QOS('gpu-long', 0, { gpu_pu: 2, submit_pu: 100 }, {}, {}, null, true, true),
+    QOS('cloud', 0, { jobs_pu: 2, submit_pu: 5 }, {}, {}, null)
+  ]
+  const items = (free) => [{ label: 'A100', total: 4, free: free[0], can: 0 }, { label: 'MIG 3g.20gb', total: 8, free: free[1], can: 0 }, { label: 'A40', total: 2, free: free[2], can: 0 }]
+  const gcan = (name, cap, used, free) => { const head = cap == null ? null : Math.max(0, cap - used); const it = items(free).map((i) => ({ ...i, can: head == null ? i.free : Math.min(i.free, head) })); const tot = it.reduce((a, i) => a + i.can, 0); return { qos: name, partition: 'gpu', kind: 'gpu', head, jobs_head: null, sub_head: 100, items: it, can_total: head == null ? tot : Math.min(head, tot) } }
+  const free = o.free ?? [0, 1, 0]
+  const ccan = (name, cap, used, grp, cj, why = 'qos') => { const ch = Math.max(0, cap - used); const n = Math.min(227, ch, grp ?? 1e9); return { qos: name, partition: 'all', kind: 'cpu', free: 227, head: ch, group_head: grp, jobs_head: 5, sub_head: 99, can: n, can_job: cj ? Math.min(n, cj) : n, limiting: n === 227 ? 'cluster' : why } }
+  return { account: 'grad', qos: q, at: now, partitions: [], fairshare: { value: 0.4427, account: 'grad' },
+    can: [ccan('test', 80, 0, null), ccan('short', 80, 0, null), ccan('medium', 64, o.mediumUse ? o.mediumUse.cpus : 52, 113, 64), ccan('long', 48, 0, 76, 40),
+      gcan('gpu-test', null, 0, free), gcan('gpu-short', 4, (o.gpuShort ?? gpuUse).gpus ?? 0, free), gcan('gpu-medium', 2, 0, free), gcan('gpu-long', 2, 0, free)],
+    blocked: o.blocked ?? [] }
+}
+const J = (id, name, state, o = {}) => ({ id, name, state, reason: state === 'PENDING' ? 'Priority' : '', partition: 'gpu', gpus: 1, startMs: state === 'RUNNING' ? now - 52 * 60000 : null, usedPct: null, limit: '4:00:00', qos: 'gpu-short', cpus: 4, mem: '32G', flash: false, ...o })
+const GPUS = [{ label: 'A100', free: 0, used: 4, total: 4, queue: 3, flash: false }, { label: 'MIG 3g.20gb', free: 1, used: 7, total: 8, queue: 2, flash: false }, { label: 'A40', free: 0, used: 2, total: 2, queue: 0, flash: false }]
+const PARTS = [{ name: 'gpu', idleNodes: 0, nodes: 3, cpuIdle: 112, cpuAlloc: 80, cpuTotal: 192, memAlloc: 688128, memTotal: 3000000, gpuUsed: 13, gpuTotal: 14, running: 13, pending: 33, flash: false },
+  { name: 'all', idleNodes: 9, nodes: 9, cpuIdle: 227, cpuAlloc: 221, cpuTotal: 448, memAlloc: 1400000, memTotal: 4000000, gpuUsed: 0, gpuTotal: 0, running: 69, pending: 1, flash: false },
+  { name: 'class', idleNodes: 11, nodes: 11, cpuIdle: 500, cpuAlloc: 12, cpuTotal: 512, memAlloc: 100000, memTotal: 4000000, gpuUsed: 0, gpuTotal: 0, running: 1, pending: 0, flash: false }]
+const NODES = [['adroit-h11g1', 'gpu', 'mixed', 40, 96, 'A100 4/4'], ['adroit-h11g2', 'gpu', 'mixed', 28, 96, 'MIG 7/8'], ['adroit-h11g3', 'gpu', 'mixed', 12, 96, 'A40 2/2'], ['adroit-h12n1', 'all', 'mixed', 48, 128, ''], ['adroit-h12n2', 'all', 'idle', 0, 128, ''], ['adroit-h12n3', 'all', 'drain', 0, 128, '']]
+  .map(([name, p, state, a, t, g]) => ({ name, partitions: p, state, bad: state === 'drain', cpuAlloc: a, cpuTotal: t, memAlloc: a * 4096, memTotal: t * 8192, load: 3, gpus: g }))
+const CLUSTER = { nodes: 19, down: 1, cpuAlloc: 313, cpuTotal: 1152, memAlloc: 2200000, memTotal: 10000000, gpuUsed: 13, gpuTotal: 14, load: 204, buckets: { idle: 10, mixed: 8, down: 1 } }
+export function scenario(name) {
+  const base = { conn: 'live', transport: 'tunnel', error: '', user: 'xs3425', running: 1, pending: 1, jobs: [J('412001', 'train-resnet-ablation', 'RUNNING', { usedPct: 22 }), J('412077', 'eval-sweep', 'PENDING', { qos: 'gpu-medium', limit: '12:00:00', reason: 'QOSMaxGRESPerUser' })], gpus: GPUS, parts: PARTS, nodeList: NODES, cluster: CLUSTER,
+    checkedAt: now - 2000, lastChangeAt: now - 30000, notify: true, hasToken: true, tunnel: 'tunnel · Duo ok', myCpus: 4, myGpus: 1,
+    limits: limits({ blocked: [{ id: '412077', name: 'eval-sweep', qos: 'gpu-medium', kind: 'own', why: 'your QOS limit', reason: 'QOSMaxGRESPerUser' }] }) }
+  if (name === 'nojobs') return { ...base, running: 0, pending: 0, jobs: [], myCpus: 0, myGpus: 0, limits: limits({ gpuUse: {}, mediumUse: { cpus: 0 }, blocked: [], free: [2, 3, 0] }) }
+  if (name === 'duo') return { ...base, conn: 'duo', error: 'Waiting for Duo approval…', tunnel: 'waiting for Duo', checkedAt: null, jobs: [], running: 0, pending: 0, cluster: null, limits: null, parts: [], gpus: [], nodeList: [], myCpus: 0, myGpus: 0 }
+  if (name === 'offline') return { ...base, conn: 'offline', error: 'connect ECONNREFUSED 127.0.0.1:8620\nretrying in 12 s', tunnel: 'reconnecting in 12 s', checkedAt: now - 95000 }
+  if (name === 'busy') return { ...base, running: 3, pending: 4, myCpus: 52 + 8, myGpus: 4, limits: limits({ gpuShort: { gpus: 4, cpus: 16, running: 4, submitted: 7, pending: 3 }, mediumUse: { cpus: 56, running: 8, submitted: 8 }, free: [0, 0, 0], blocked: [{ id: '1', name: 'big-sweep', qos: 'gpu-short', kind: 'own', why: 'your QOS limit', reason: 'QOSMaxGRESPerUser' }, { id: '2', name: 'preprocess', qos: 'medium', kind: 'group', why: 'QOS group cap (shared with others)', reason: 'QOSGrpCpuLimit' }, { id: '3', name: 'finetune-llm', qos: 'gpu-medium', kind: 'cluster', why: 'waiting for free resources / priority', reason: 'Resources' }] }) }
+  return base
+}
+export function history() {
+  const n = 1080, wave = (a, b, p) => Array.from({ length: n }, (_, i) => Math.max(0, Math.round((a + b * Math.sin(i / p) + 0.4 * b * Math.sin(i / (p / 3.1))) * 10) / 10))
+  return { step: 10000, cpu: wave(30, 12, 90), mem: wave(25, 8, 120), gpu: wave(80, 14, 70).map((x) => Math.min(100, x)), mine: wave(1.2, 0.8, 100).map(Math.round),
+    myCpu: Array.from({ length: n }, (_, i) => (i < 300 ? 0 : i < 600 ? 4 : i < 800 ? 12 : 4 + (i % 50 < 25 ? 0 : 4))),
+    myGpu: Array.from({ length: n }, (_, i) => (i < 300 ? 0 : i < 650 ? 1 : i < 800 ? 2 : 1)),
+    types: { A100: wave(88, 12, 80).map((x) => Math.min(100, x)), 'MIG 3g.20gb': wave(78, 14, 60).map((x) => Math.min(100, x)), A40: wave(95, 8, 50).map((x) => Math.min(100, x)) } }
+}

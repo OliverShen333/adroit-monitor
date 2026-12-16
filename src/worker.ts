@@ -1,6 +1,5 @@
 // Adroit Monitor worker: one data connection, state kept here, panel + status bar + notifications driven from it.
 import type { OrcaWorkerApi } from 'orca/worker'
-import { inflateSync } from 'node:zlib'
 import * as http from 'node:http'
 import * as https from 'node:https'
 import { spawn } from 'node:child_process'
@@ -10,15 +9,14 @@ import { join } from 'node:path'
 import { ASKPASS_CMD, ASKPASS_SH } from './askpassScript'
 import { describe, History, JobWatch, Monitor, statusText } from './model'
 import type { Conn, ViewState } from './protocol'
-import { HttpTransport, SshTransport, TerminalTransport, TunnelTransport, type Sink, type Transport } from './transports'
+import { HttpTransport, TunnelTransport, type Sink, type Transport } from './transports'
 
 const DEFAULTS: Record<string, any> = {
-  transport: 'auto', url: 'http://127.0.0.1:8620', sshHost: 'adroit.princeton.edu', sshUser: 'xs3425', tunnelPort: 8620, sshIdentity: '', autoDuo: true, duoGapMin: 10, duoAnswer: 'push', workspaceHint: '', notify: true
+  transport: 'auto', url: 'http://127.0.0.1:8620', sshHost: 'adroit.princeton.edu', sshUser: 'xs3425', tunnelPort: 8620, sshIdentity: '', autoDuo: true, duoGapMin: 10, duoAnswer: 'push', notify: true
 }
 const TOKEN_KEY = 'dashboard-token'
 
 export interface Deps {
-  inflate?: (b64: string) => string
   request?: (url: string, opts: any, cb: (res: any) => void) => any
   spawn?: (cmd: string, args: string[], env?: Record<string, string>) => any
   askpass?: () => string
@@ -29,7 +27,6 @@ export interface Deps {
 let stopAll: () => void = () => {}
 
 export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
-  const inflate = deps.inflate ?? ((b64: string) => inflateSync(Buffer.from(b64, 'base64')).toString('utf8'))
   const request = deps.request ?? ((url: string, opts: any, cb: any) => (url.startsWith('https') ? https : http).request(url, opts, cb))
   const spawnFn = deps.spawn ?? ((c: string, a: string[], env?: Record<string, string>) => spawn(c, a, { windowsHide: true, env: { ...process.env, ...(env ?? {}) } }))
   /** The askpass helper is written to the temp dir at start (a .cmd on Windows, a sh script elsewhere). */
@@ -66,7 +63,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   const setting = async (key: string): Promise<any> => {
     try { const v = await orca.settings.get(key); return v === undefined || v === null ? DEFAULTS[key] : v } catch { return DEFAULTS[key] }
   }
-  const view = (): ViewState => mon.view({ conn, transport: transportName, error, notify, hasToken, tunnel: tunnelInfo, history: { cpu: hist.cpu, gpu: hist.gpu } })
+  const view = (): ViewState => mon.view({ conn, transport: transportName, error, notify, hasToken, tunnel: tunnelInfo })
 
   async function publish(): Promise<void> {
     const v = view()
@@ -90,13 +87,21 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     }
   }
 
+  /** One sample per 10 s from data already in memory; pushed to open panels and persisted every ~2 min. */
+  function sampleHistory(): void {
+    const v = view()
+    if (!hist.sample(v.cluster, v.gpus, v.running, { cpus: v.myCpus, gpus: v.myGpus })) return
+    orca.panels.post('history.changed', hist.data())
+    if (hist.length % 12 === 0) void orca.storage.set('history', hist.data() as any)
+  }
+
   const sink: Sink = {
     data(msg) {
       mon.apply(msg)
-      if (hist.sample(view().cluster) && hist.cpu.length % 12 === 0) void orca.storage.set('history', { cpu: hist.cpu, gpu: hist.gpu } as any)
+      sampleHistory()
       void notifyEvents().then(publish)
     },
-    tick(meta) { mon.tick(meta); lastTickAt = Date.now(); hist.sample(view().cluster); void publish() },
+    tick(meta) { mon.tick(meta); lastTickAt = Date.now(); sampleHistory(); void publish() },
     info(text) { if (tunnelInfo !== text) { tunnelInfo = text; void publish() } },
     live() { lastTickAt = Date.now(); if (conn !== 'live') { conn = 'live'; error = ''; void publish() } },
     down(kind, message) {
@@ -107,8 +112,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
 
   async function pickTransport(): Promise<string> {
     const t = await setting('transport')
-    if (t !== 'auto') return t
-    return 'tunnel'
+    return t === 'http' ? 'http' : 'tunnel'
   }
 
   async function restart(): Promise<void> {
@@ -118,7 +122,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     notify = (await setting('notify')) !== false
     hasToken = !!(await orca.secrets.get(TOKEN_KEY).catch(() => null))
     transportName = await pickTransport()
-    if (transportName === 'tunnel') {
+    if (transportName !== 'http') {
       const httpFor = (base: string) => new HttpTransport(sink, { url: async () => base, token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log })
       transport = new TunnelTransport(sink, {
         host: async () => String(await setting('sshHost')), user: async () => String(await setting('sshUser')),
@@ -127,12 +131,8 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
         env: async () => ({ SSH_ASKPASS: askpassPath(), SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY || 'adroit-monitor:0', ADROIT_DUO_ANSWER: String((await setting('duoAnswer')) || 'push') }),
         autoDuo: async () => (await setting('autoDuo')) !== false, duoGapMs: async () => Math.max(1, Number(await setting('duoGapMin')) || 10) * 60000
       })
-    } else if (transportName === 'http') {
-      transport = new HttpTransport(sink, { url: async () => String(await setting('url')), token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log })
-    } else if (transportName === 'ssh') {
-      transport = new SshTransport(sink, { host: async () => String(await setting('sshHost')), spawn: spawnFn, inflate, log: orca.log })
     } else {
-      transport = new TerminalTransport(sink, { host: orca.host, storage: orca.storage as any, hint: async () => String(await setting('workspaceHint')), inflate, log: orca.log })
+      transport = new HttpTransport(sink, { url: async () => String(await setting('url')), token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log })
     }
     transport.start()
     await publish()
@@ -144,6 +144,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   }
 
   orca.panels.handle('state.get', async () => view())
+  orca.panels.handle('history.get', async () => hist.data())
   orca.panels.handle('retry', async () => { await reconnect(); return view() })
   orca.panels.handle('token.set', async ({ token }) => {
     const t = token.trim()
@@ -158,10 +159,9 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     await publish()
     return { ok: true }
   })
-  orca.commands.register('open', async () => { try { await orca.host.call('commands.run', { action: 'sidebar.right.toggle' }) } catch (e: any) { orca.log(String(e?.message)) } })
   orca.commands.register('reconnect', async () => { await reconnect(); return 'Reconnecting…' })
   // Only connection settings restart the transport (a Duo push is sent on every new tunnel); the rest is read when needed.
-  const RESTART_KEYS = new Set(['transport', 'url', 'sshHost', 'sshUser', 'tunnelPort', 'sshIdentity', 'workspaceHint'])
+  const RESTART_KEYS = new Set(['transport', 'url', 'sshHost', 'sshUser', 'tunnelPort', 'sshIdentity'])
   orca.settings.onDidChange(({ key }: { key: string }) => {
     if (RESTART_KEYS.has(key)) void restart()
     else if (key === 'notify') void setting('notify').then((v) => { notify = v !== false; return publish() })
