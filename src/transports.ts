@@ -9,7 +9,9 @@ export interface Sink {
   data(msg: any): void
   tick(meta: any): void
   live(): void
-  down(kind: 'offline' | 'auth', message: string): void
+  /** Optional status line (tunnel state). */
+  info?(text: string): void
+  down(kind: 'offline' | 'auth' | 'sshkey', message: string): void
 }
 export interface Transport { start(): void; stop(): void }
 
@@ -269,4 +271,143 @@ export class SshTransport implements Transport {
     child.on('error', (e: any) => done(String(e?.message ?? e)))
     child.on('close', (code: any) => done(`ssh exited (${code})`))
   }
+}
+
+// ------------------------------------------------------------------ tunnel (the plugin owns `ssh -L`)
+export type ChildLike = { stderr?: any; stdout?: any; on(ev: string, cb: (...a: any[]) => void): any; kill(sig?: string): any }
+export interface TunnelDeps {
+  host: () => Promise<string>
+  user: () => Promise<string>
+  port: () => Promise<number>
+  identity: () => Promise<string>
+  spawn: (cmd: string, args: string[]) => ChildLike
+  /** GET <base>/healthz; true when it answers 200. */
+  probe: (base: string) => Promise<boolean>
+  /** The http transport that reads through the tunnel (created per start). */
+  http: (base: string) => Transport
+  setInfo: (text: string) => void
+  log: (m: string) => void
+  /** Timing overrides for tests. */
+  t?: { backoffMin?: number; backoffMax?: number; healthyMs?: number; healthEvery?: number; waitUpMs?: number; pollUp?: number }
+}
+
+export type SshFailure = 'auth' | 'inuse' | 'network' | 'missing' | 'other'
+export function classifySsh(err: string): SshFailure {
+  if (/permission denied|publickey|keyboard-interactive|too many authentication|no more authentication|passphrase|password:/i.test(err)) return 'auth'
+  if (/address already in use|cannot listen to port|bind.*in use|port forwarding failed/i.test(err)) return 'inuse'
+  if (/could not resolve|name or service not known|network is unreachable|no route to host|timed out|connection refused|connection closed|connection reset|broken pipe|host is down|temporary failure/i.test(err)) return 'network'
+  if (/ENOENT|not recognized|not found/i.test(err)) return 'missing'
+  return 'other'
+}
+export const SSH_KEY_HELP = [
+  'The tunnel needs passwordless SSH (no Duo/password prompt). One-time setup on Windows (PowerShell):',
+  '1. ssh-keygen -t ed25519   (press Enter for the defaults)',
+  '2. type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh <user>@<host> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"   (log in the normal way once)',
+  '3. Test: ssh -o BatchMode=yes <user>@<host> true   (must print nothing and not ask for anything)',
+  'Then press Retry.'
+].join('\n')
+
+export class TunnelTransport implements Transport {
+  private stopped = true
+  private gen = 0
+  private child: ChildLike | null = null
+  private http: Transport | null = null
+  private timers = new Set<any>()
+  private backoff = 0
+  private needsKey = false
+  constructor(private sink: Sink, private d: TunnelDeps) {}
+
+  start(): void { this.stopped = false; this.needsKey = false; void this.cycle(++this.gen) }
+  stop(): void { this.stopped = true; this.gen++; this.teardown() }
+  /** Retry now (e.g. after the person set up a key). */
+  retry(): void { this.stop(); this.start() }
+
+  private teardown(): void {
+    for (const t of this.timers) clearTimeout(t)
+    this.timers.clear()
+    this.http?.stop(); this.http = null
+    const c = this.child; this.child = null
+    try { c?.kill() } catch { /* already gone */ }
+  }
+  private sleep(ms: number, gen: number): Promise<void> {
+    return new Promise((res) => { const t = setTimeout(() => { this.timers.delete(t); res() }, ms); this.timers.add(t); void gen })
+  }
+  private live(gen: number): boolean { return !this.stopped && gen === this.gen }
+
+  /** One connect attempt plus its supervision; loops with backoff until stopped. */
+  private async cycle(gen: number): Promise<void> {
+    const T = this.d.t ?? {}
+    while (this.live(gen)) {
+      const port = await this.d.port()
+      const base = `http://127.0.0.1:${port}`
+      let healthyAt = 0
+      let own = false
+      let err = ''
+      let exited: Promise<number | string> | null = null
+      if (await this.d.probe(base)) {
+        own = true; this.d.setInfo('using your own tunnel on port ' + port)
+      } else {
+        const host = await this.d.host(); const user = await this.d.user(); const id = (await this.d.identity()).trim()
+        const args = ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
+          '-o', 'StrictHostKeyChecking=accept-new', ...(id ? ['-i', id, '-o', 'IdentitiesOnly=yes'] : []), '-L', `${port}:127.0.0.1:8620`, user ? `${user}@${host}` : host]
+        this.d.setInfo('connecting tunnel…')
+        let child: ChildLike
+        try { child = this.d.spawn('ssh', args) } catch (e: any) { child = null as any; err = String(e?.message ?? e) }
+        if (child) {
+          this.child = child
+          exited = new Promise((res) => {
+            child.stderr?.on('data', (c: any) => { err = (err + String(c)).slice(-600) })
+            child.on('error', (e: any) => { err += String(e?.message ?? e); res('error') })
+            child.on('close', (code: any) => res(code ?? 'signal'))
+          })
+        } else exited = Promise.resolve('error')
+      }
+      // wait until the forward answers (or ssh dies / times out)
+      const upBy = Date.now() + (T.waitUpMs ?? 20000)
+      let up = own
+      while (!up && this.live(gen) && Date.now() < upBy) {
+        const r = await Promise.race([exited!.then(() => 'exit'), this.d.probe(base).then((ok) => (ok ? 'up' : 'no')), this.sleep(T.pollUp ?? 400, gen).then(() => 'wait')])
+        if (r === 'up') up = true
+        else if (r === 'exit') break
+        else if (r === 'no') await this.sleep(T.pollUp ?? 400, gen)
+      }
+      if (!this.live(gen)) return
+      if (up) {
+        healthyAt = Date.now()
+        this.d.setInfo(own ? 'using your own tunnel on port ' + port : 'connected via tunnel')
+        this.http = this.d.http(base); this.http.start()
+        // supervise: health checks until the child exits or the port stops answering
+        let bad = 0
+        for (;;) {
+          const r = await Promise.race([exited ? exited.then(() => 'exit') : new Promise<string>(() => {}), this.sleep(T.healthEvery ?? 10000, gen).then(() => 'check')])
+          if (!this.live(gen)) return
+          if (r === 'exit') break
+          bad = (await this.d.probe(base)) ? 0 : bad + 1
+          if (bad >= 2) { this.d.log('health check failed; reconnecting'); break }
+          if (Date.now() - healthyAt > (T.healthyMs ?? 60000)) this.backoff = 0
+        }
+        this.http?.stop(); this.http = null
+        if (!this.live(gen)) return
+      }
+      // the attempt ended: kill the child, classify why
+      const child = this.child; this.child = null
+      try { child?.kill() } catch { /* ignore */ }
+      const kind = classifySsh(err)
+      if (kind === 'auth') {
+        this.needsKey = true
+        this.d.setInfo('needs SSH key')
+        this.sink.down('sshkey', SSH_KEY_HELP.replace(/<user>@<host>/g, `${await this.d.user()}@${await this.d.host()}`))
+        return // stop retrying until Retry
+      }
+      if (kind === 'inuse' && (await this.d.probe(base))) { this.backoff = 0; continue }
+      const min = T.backoffMin ?? 2000, max = T.backoffMax ?? 60000
+      const wait = Math.min(max, this.backoff === 0 ? min : this.backoff * 2)
+      this.backoff = wait
+      const hint = kind === 'network' ? 'network/VPN? ' : kind === 'inuse' ? `port ${port} is in use by something else; choose another local port in settings. ` : kind === 'missing' ? 'OpenSSH client (ssh) not found on this computer. ' : ''
+      this.d.setInfo(`reconnecting in ${Math.round(wait / 1000)}s`)
+      this.sink.down('offline', `${hint}${err.trim().split('\n').pop() ?? ''}`.trim() || 'Tunnel closed')
+      await this.sleep(wait, gen)
+    }
+  }
+  get needsSshKey(): boolean { return this.needsKey }
 }

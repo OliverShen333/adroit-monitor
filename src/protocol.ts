@@ -1,5 +1,5 @@
 // Panel <-> worker contract (declared once; panel.tsx and worker.ts both include it).
-export type Conn = 'connecting' | 'live' | 'offline' | 'auth'
+export type Conn = 'connecting' | 'live' | 'offline' | 'auth' | 'sshkey'
 
 export interface JobView {
   id: string
@@ -10,6 +10,11 @@ export interface JobView {
   gpus: number
   /** Epoch ms the job started running (client clock); null while pending. */
   startMs: number | null
+  /** Elapsed share of the time limit, 0-100, or null when unknown/pending. */
+  usedPct: number | null
+  limit: string
+  cpus: number
+  mem: string
   flash: boolean
 }
 export interface GpuView { label: string; free: number; used: number; total: number; queue: number; flash: boolean }
@@ -23,7 +28,7 @@ export interface NodeView {
 }
 export interface ClusterView {
   nodes: number; down: number; cpuAlloc: number; cpuTotal: number; memAlloc: number; memTotal: number
-  gpuUsed: number; gpuTotal: number; load: number; buckets: string
+  gpuUsed: number; gpuTotal: number; load: number; buckets: Record<string, number>
 }
 
 export interface ViewState {
@@ -44,6 +49,10 @@ export interface ViewState {
   lastChangeAt: number | null
   notify: boolean
   hasToken: boolean
+  /** Tunnel status line, '' when not using the tunnel path. */
+  tunnel: string
+  /** Last ~30 min of cluster use, percent, oldest first (at most 360 points). */
+  history: { cpu: number[]; gpu: number[] }
 }
 
 declare module 'orca' {

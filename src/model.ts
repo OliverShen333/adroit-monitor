@@ -1,6 +1,36 @@
 // Pure logic: merge dashboard data, build the compact view, detect job transitions.
 import type { ClusterView, GpuView, JobView, NodeView, PartView, ViewState } from './protocol'
 
+/** "1-00:00:00" / "4:00:00" / "30:00" -> seconds. */
+export function parseLimit(l: string): number | null {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(l ?? '')
+  if (!m) return null
+  return (Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 3600 + Number(m[3]) * 60 + Number(m[4])
+}
+function usedPct(j: any, mineAt: number, now: number): number | null {
+  const lim = parseLimit(j.limit)
+  if (j.state !== 'RUNNING' || !lim || typeof j.elapsed_s !== 'number') return null
+  return Math.min(100, Math.round(((j.elapsed_s + Math.max(0, now - mineAt) / 1000) / lim) * 100))
+}
+
+/** Rolling cluster-use samples (percent), at most `max` points, no extra Slurm calls. */
+export class History {
+  cpu: number[] = []
+  gpu: number[] = []
+  private last = 0
+  constructor(private max = 360, private every = 5000) {}
+  load(v: any): void { if (v && Array.isArray(v.cpu) && Array.isArray(v.gpu)) { this.cpu = v.cpu.slice(-this.max); this.gpu = v.gpu.slice(-this.max) } }
+  /** Returns true when a sample was added. */
+  sample(c: ClusterView | null, now = Date.now()): boolean {
+    if (!c || now - this.last < this.every) return false
+    this.last = now
+    this.cpu.push(c.cpuTotal ? Math.round((100 * c.cpuAlloc) / c.cpuTotal) : 0)
+    this.gpu.push(c.gpuTotal ? Math.round((100 * c.gpuUsed) / c.gpuTotal) : 0)
+    if (this.cpu.length > this.max) { this.cpu.shift(); this.gpu.shift() }
+    return true
+  }
+}
+
 export const FINAL = ['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'OUT_OF_MEMORY', 'NODE_FAIL', 'PREEMPTED', 'BOOT_FAIL', 'DEADLINE']
 const FLASH_MS = 4000
 
@@ -66,6 +96,7 @@ export class Monitor {
       id: String(j.id), name: String(j.name ?? ''), state: String(j.state), reason: j.reason && j.reason !== 'None' ? String(j.reason) : '',
       partition: String(j.partition ?? ''), gpus: Number(j.gpus) || 0,
       startMs: j.state === 'RUNNING' && typeof j.elapsed_s === 'number' ? this.mineAt - j.elapsed_s * 1000 : null,
+      usedPct: usedPct(j, this.mineAt, now), limit: String(j.limit ?? ''), cpus: Number(j.cpus) || 0, mem: String(j.mem ?? ''),
       flash: (this.flash.get('job:' + j.id) ?? 0) > now
     }))
   }
@@ -107,7 +138,7 @@ export class Monitor {
     return {
       nodes: c.nodes, down: (b.down ?? 0) + (b.drain ?? 0) + (b.other ?? 0), cpuAlloc: c.cpu_alloc, cpuTotal: c.cpu_total,
       memAlloc: c.mem_alloc ?? 0, memTotal: c.mem_total ?? 0, gpuUsed: c.gpu_used ?? 0, gpuTotal: c.gpu_total ?? 0, load: c.load ?? 0,
-      buckets: Object.entries(b).map(([k, v]) => `${v} ${k}`).join(' · ')
+      buckets: { ...b }
     }
   }
 
@@ -117,7 +148,7 @@ export class Monitor {
     return s && FINAL.includes(s) ? s : null
   }
 
-  view(base: Pick<ViewState, 'conn' | 'transport' | 'error' | 'notify' | 'hasToken'>, now = Date.now()): ViewState {
+  view(base: Pick<ViewState, 'conn' | 'transport' | 'error' | 'notify' | 'hasToken' | 'tunnel' | 'history'>, now = Date.now()): ViewState {
     for (const [k, t] of this.flash) if (t <= now) this.flash.delete(k)
     const jobs = this.jobs(now)
     return {
@@ -188,6 +219,7 @@ export function describe(e: JobEvent): { title: string; body: string } {
 
 export function statusText(v: ViewState): { text: string; tone: 'neutral' | 'warning' | 'danger' } {
   if (v.conn === 'live') return { text: `Adroit: ${v.running} running · ${v.pending} pending`, tone: 'neutral' }
+  if (v.conn === 'sshkey') return { text: 'Adroit: needs SSH key', tone: 'danger' }
   if (v.conn === 'auth') return { text: 'Adroit: auth error', tone: 'danger' }
   if (v.conn === 'connecting') return { text: 'Adroit: connecting…', tone: 'neutral' }
   return { text: 'Adroit offline', tone: 'warning' }

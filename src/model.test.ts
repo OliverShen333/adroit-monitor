@@ -1,11 +1,11 @@
 import { assert, test } from 'orca/testing'
-import { describe as describeEvent, JobWatch, Monitor, statusText } from './model'
+import { describe as describeEvent, History, JobWatch, Monitor, parseLimit, statusText } from './model'
 import { job, snap } from './fixtures'
 
 test('view: tiles, GPUs merged by type, elapsed start time', () => {
   const m = new Monitor()
   m.apply(snap([job('1', 'RUNNING'), job('2', 'PENDING')], { a100Used: 3 }), 1_000_000)
-  const v = m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: true }, 1_000_000)
+  const v = m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: true, tunnel: '', history: { cpu: [], gpu: [] } }, 1_000_000)
   assert.equal(v.running, 1)
   assert.equal(v.pending, 1)
   assert.deepEqual(v.gpus.map((g) => [g.label, g.free, g.total]), [['A100', 1, 4], ['MIG 3g.20gb', 1, 8], ['A40', 0, 2]])
@@ -23,10 +23,10 @@ test('changes flash and update lastChangeAt; ticking fields do not count', () =>
   assert.equal(m.lastChangeAt, 1000)
   const r = m.apply(snap([job('1', 'RUNNING')], { a100Used: 2 }), 3000)
   assert.deepEqual(r.changed.sort(), ['fast', 'mine'])
-  const v = m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: false }, 3500)
+  const v = m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: false, tunnel: '', history: { cpu: [], gpu: [] } }, 3500)
   assert.equal(v.jobs[0].flash, true)
   assert.equal(v.gpus[0].flash, true)
-  assert.equal(m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: false }, 9000).jobs[0].flash, false)
+  assert.equal(m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: false, tunnel: '', history: { cpu: [], gpu: [] } }, 9000).jobs[0].flash, false)
 })
 
 test('SSE update (sections + meta) merges into the snapshot', () => {
@@ -65,4 +65,18 @@ test('status text for offline and auth', () => {
   const base: any = { running: 0, pending: 0 }
   assert.equal(statusText({ ...base, conn: 'offline' }).text, 'Adroit offline')
   assert.equal(statusText({ ...base, conn: 'auth' }).tone, 'danger')
+})
+
+test('time-limit progress and rolling history', () => {
+  assert.equal(parseLimit('1-00:00:00'), 86400); assert.equal(parseLimit('4:00:00'), 14400); assert.equal(parseLimit('30:00'), 1800); assert.equal(parseLimit('UNLIMITED'), null)
+  const m = new Monitor()
+  m.apply(snap([job('1', 'RUNNING', { limit: '0:20:00', elapsed_s: 600 })]), 0)
+  const v = m.view({ conn: 'live', transport: 't', error: '', notify: true, hasToken: true, tunnel: '', history: { cpu: [], gpu: [] } }, 0)
+  assert.equal(v.jobs[0].usedPct, 50)
+  assert.equal(v.cluster?.buckets.down, 1)
+  const h = new History(3, 10)
+  for (let i = 0; i < 6; i++) h.sample(v.cluster, i * 10)
+  assert.equal(h.cpu.length, 3)
+  assert.equal(h.sample(v.cluster, 51), false)   // sampling is rate-limited, no extra polls
+  assert.equal(h.cpu[0], 30); assert.equal(h.gpu[0], 86)
 })

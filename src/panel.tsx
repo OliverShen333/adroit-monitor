@@ -1,7 +1,8 @@
 // Compact Adroit Slurm dashboard for the right sidebar. State lives in the worker; this only renders it.
+// Layout (~320 px): header, my tiles, my jobs (cards), GPU cards, cluster bars + sparklines, partitions, nodes, footer.
 import {
-  atom, Badge, Box, Button, Callout, Collapsible, Heading, Input, plugin, Progress, read, RelativeTime, Row, set, Stack, Switch, Text,
-  type PanelContext
+  atom, Badge, Box, Button, Callout, Code, Collapsible, Grid, Heading, Input, plugin, Progress, read, RelativeTime, Row, set,
+  Stack, Switch, Text, type PanelContext
 } from 'orca'
 import type { ViewState } from './protocol'
 
@@ -18,140 +19,245 @@ export function setup(ctx: PanelContext): void {
   void load(() => plugin.request('state.get'))
 }
 
+type Tone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
 const pct = (a: number, t: number) => (t > 0 ? Math.min(100, Math.round((100 * a) / t)) : 0)
 const gb = (mb: number) => (mb >= 1048576 ? (mb / 1048576).toFixed(1) + ' TB' : Math.round(mb / 1024) + ' GB')
+const stateTone = (s: string): Tone => (s === 'RUNNING' ? 'success' : s === 'PENDING' ? 'warning' : 'neutral')
+const loadTone = (p: number): Tone => (p >= 90 ? 'danger' : p >= 70 ? 'warning' : 'success')
+const DOT: Record<string, Tone> = { idle: 'success', mixed: 'accent', alloc: 'warning', down: 'danger', drain: 'danger', other: 'danger' }
 
-function Meter({ label, a, t, text }: { label: string; a: number; t: number; text?: string }) {
+const BLOCKS = '▁▂▃▄▅▆▇█'
+/** 30 minutes (up to 360 points) squeezed into `n` characters, newest on the right. */
+export function spark(values: number[], n = 36): string {
+  if (!values.length) return '·'.repeat(0)
+  const size = Math.max(1, Math.ceil(values.length / n))
+  const out: string[] = []
+  for (let i = Math.max(0, values.length - size * n); i < values.length; i += size) {
+    const chunk = values.slice(i, i + size)
+    const v = chunk.reduce((a, b) => a + b, 0) / chunk.length
+    out.push(BLOCKS[Math.min(7, Math.floor((v / 100) * 8))])
+  }
+  return out.join('')
+}
+
+/** Label + percentage on one line, thin bar below. */
+function Meter({ label, a, t, note, flash }: { label: string; a: number; t: number; note?: string; flash?: boolean }) {
+  const p = pct(a, t)
   return (
-    <Stack gap="none">
-      <Row justify="between" gap="xs">
-        <Text size="xs" weight="medium">{label}</Text>
-        <Text size="xs" muted>{text ?? `${a}/${t}`} · {`${pct(a, t)}%`}</Text>
-      </Row>
-      <Progress label={label} labelHidden value={pct(a, t)} />
-    </Stack>
+    <Box background={flash ? 'accent' : 'none'} radius="sm">
+      <Stack gap="none">
+        <Row justify="between" gap="xs">
+          <Text size="xs" weight="medium">{label}</Text>
+          <Text size="xs" muted>{note ? `${note} · ${p}%` : `${a}/${t} · ${p}%`}</Text>
+        </Row>
+        <Progress label={`${label} ${p}%`} labelHidden value={p} />
+      </Stack>
+    </Box>
   )
 }
 
-const stateTone = (s: string) => (s === 'RUNNING' ? 'success' : s === 'PENDING' ? 'warning' : 'neutral') as 'success' | 'warning' | 'neutral'
-
-function Tile({ label, value, flash }: { label: string; value: string; flash?: boolean }) {
+function Tile({ label, value, flash, tone }: { label: string; value: string; flash?: boolean; tone?: Tone }) {
   return (
-    <Box padding="sm" border={flash ? 'accent' : true} radius="md" background={flash ? 'accent' : 'muted'} grow>
+    <Box padding="sm" border radius="md" background={flash ? 'accent' : 'card'}>
       <Stack gap="none">
         <Text muted size="xs">{label}</Text>
-        <Heading level={2}>{value}</Heading>
+        <Row gap="xs" align="center">
+          <Heading level={1}>{value}</Heading>
+          {tone ? <Text tone={tone} size="sm">●</Text> : null}
+        </Row>
       </Stack>
     </Box>
+  )
+}
+
+function Header({ v }: { v: ViewState }) {
+  const live = v.conn === 'live'
+  const tone: Tone = live ? 'success' : v.conn === 'connecting' ? 'neutral' : v.conn === 'offline' ? 'warning' : 'danger'
+  const label = live ? 'live' : v.conn === 'connecting' ? 'connecting' : v.conn === 'offline' ? 'offline' : v.conn === 'sshkey' ? 'needs SSH key' : 'auth error'
+  return (
+    <Row justify="between" align="center">
+      <Stack gap="none">
+        <Heading level={3}>Adroit</Heading>
+        <Row gap="xs" align="center">
+          <Text tone={tone} size="xs">●</Text>
+          <Text size="xs" muted>{label}</Text>
+          {v.checkedAt ? <Text size="xs" muted>· checked</Text> : null}
+          {v.checkedAt ? <RelativeTime at={v.checkedAt} format="short" muted /> : null}
+        </Row>
+      </Stack>
+      <Button size="xs" variant="ghost" icon="refresh" tooltip="Reconnect now" onPress={() => load(() => plugin.request('retry'))}>Retry</Button>
+    </Row>
+  )
+}
+
+function Problem({ v }: { v: ViewState }) {
+  if (v.conn === 'live' || !v.error) return null
+  if (v.conn === 'sshkey') {
+    return (
+      <Callout tone="danger" title="Set up an SSH key">
+        <Stack gap="sm">
+          <Text size="xs">The plugin opens its own SSH tunnel to Adroit, which must log in without a password or Duo.</Text>
+          <Code block>{v.error.replace(/^.*?\n/, '').replace(/\nThen press Retry\.$/, '')}</Code>
+          <Button size="xs" icon="refresh" onPress={() => load(() => plugin.request('retry'))}>I’ve set it up — Retry</Button>
+        </Stack>
+      </Callout>
+    )
+  }
+  return (
+    <Callout tone={v.conn === 'auth' ? 'danger' : 'warning'} title={v.conn === 'auth' ? 'Authentication problem' : 'Can’t reach the dashboard'}>
+      <Text size="xs">{v.error}</Text>
+    </Callout>
+  )
+}
+
+function JobCard({ j }: { j: ViewState['jobs'][number] }) {
+  return (
+    <Box padding="sm" border={j.flash ? 'accent' : true} radius="md" background={j.flash ? 'accent' : 'card'}>
+      <Stack gap="xs">
+        <Row justify="between" align="center" gap="xs">
+          <Text weight="semibold" truncate>{j.name || '(unnamed)'}</Text>
+          <Badge tone={stateTone(j.state)}>{j.state}</Badge>
+        </Row>
+        <Row gap="xs" wrap>
+          <Badge>{`#${j.id}`}</Badge>
+          <Badge>{j.partition}</Badge>
+          {j.cpus ? <Badge>{`${j.cpus} CPU`}</Badge> : null}
+          {j.mem && j.mem !== 'N/A' ? <Badge>{j.mem}</Badge> : null}
+          {j.gpus ? <Badge tone="accent">{`${j.gpus} GPU`}</Badge> : null}
+        </Row>
+        {j.usedPct !== null ? (
+          <Stack gap="none">
+            <Row justify="between">
+              <Text size="xs" muted>{j.startMs ? <RelativeTime at={j.startMs} format="duration" muted /> : 'running'}</Text>
+              <Text size="xs" muted>{`of ${j.limit} · ${j.usedPct}%`}</Text>
+            </Row>
+            <Progress label={`${j.name} time used`} labelHidden value={j.usedPct} />
+          </Stack>
+        ) : null}
+        {j.reason ? <Text size="xs" tone="warning">{`Waiting: ${j.reason}`}</Text> : null}
+      </Stack>
+    </Box>
+  )
+}
+
+function Cluster({ v }: { v: ViewState }) {
+  const c = v.cluster
+  if (!c) return null
+  const order = ['idle', 'mixed', 'alloc', 'down', 'drain', 'other']
+  const dots = order.filter((k) => c.buckets[k])
+  return (
+    <Stack gap="xs">
+      <Heading level={3}>Cluster</Heading>
+      <Meter label="CPU" a={c.cpuAlloc} t={c.cpuTotal} />
+      <Meter label="Memory" a={c.memAlloc} t={c.memTotal} note={`${gb(c.memAlloc)} of ${gb(c.memTotal)}`} />
+      {c.gpuTotal ? <Meter label="GPU" a={c.gpuUsed} t={c.gpuTotal} /> : null}
+      <Row gap="sm" wrap align="center">
+        <Text size="xs" muted>{`${c.nodes} nodes`}</Text>
+        {dots.map((k) => (
+          <Row key={k} gap="xs" align="center">
+            <Text size="xs" tone={DOT[k]}>●</Text>
+            <Text size="xs" muted>{`${c.buckets[k]} ${k}`}</Text>
+          </Row>
+        ))}
+      </Row>
+      {v.history.cpu.length > 1 ? (
+        <Stack gap="none">
+          <Row justify="between"><Text size="xs" muted>CPU, last 30 min</Text><Text size="xs">{spark(v.history.cpu)}</Text></Row>
+          {c.gpuTotal ? <Row justify="between"><Text size="xs" muted>GPU, last 30 min</Text><Text size="xs">{spark(v.history.gpu)}</Text></Row> : null}
+        </Stack>
+      ) : null}
+    </Stack>
   )
 }
 
 export default function Panel() {
   const v = read(view)
   const err = read(failed)
-  if (!v) {
-    return err ? <Callout tone="danger" title="Adroit monitor unavailable">{err}</Callout> : <Text muted>Connecting…</Text>
-  }
+  if (!v) return err ? <Callout tone="danger" title="Adroit monitor unavailable">{err}</Callout> : <Text muted>Connecting…</Text>
   const live = v.conn === 'live'
+  const groups = new Map<string, ViewState['nodeList']>()
+  for (const n of v.nodeList) { const k = n.partitions.split(',')[0]; groups.set(k, [...(groups.get(k) ?? []), n]) }
   return (
     <Stack gap="md">
-      <Row justify="between" align="center">
-        <Heading level={3}>Adroit</Heading>
-        <Row gap="xs" align="center">
-          <Badge tone={live ? 'success' : v.conn === 'auth' ? 'danger' : v.conn === 'connecting' ? 'neutral' : 'warning'}>
-            {live ? 'live' : v.conn === 'auth' ? 'auth error' : v.conn === 'connecting' ? 'connecting' : 'offline'}
-          </Badge>
-          <Button size="xs" variant="ghost" icon="refresh" tooltip="Reconnect" onPress={() => load(() => plugin.request('retry'))}>Retry</Button>
-        </Row>
-      </Row>
+      <Header v={v} />
+      <Problem v={v} />
 
-      {!live && v.error ? (
-        <Callout tone={v.conn === 'auth' ? 'danger' : 'warning'} title={v.conn === 'auth' ? 'Authentication problem' : 'Can’t reach the dashboard'}>{v.error}</Callout>
-      ) : null}
-
-      <Row gap="sm">
-        <Tile label="My running" value={String(v.running)} flash={v.jobs.some((j) => j.flash && j.state === 'RUNNING')} />
-        <Tile label="My pending" value={String(v.pending)} flash={v.jobs.some((j) => j.flash && j.state === 'PENDING')} />
-      </Row>
-
-      <Row gap="sm" wrap>
-        {v.gpus.map((g) => (
-          <Tile key={g.label} label={`Free ${g.label}`} value={`${g.free}/${g.total}`} flash={g.flash} />
-        ))}
-      </Row>
+      <Grid columns={2} gap="sm">
+        <Tile label="My running" value={String(v.running)} tone={v.running ? 'success' : undefined} flash={v.jobs.some((j) => j.flash && j.state === 'RUNNING')} />
+        <Tile label="My pending" value={String(v.pending)} tone={v.pending ? 'warning' : undefined} flash={v.jobs.some((j) => j.flash && j.state === 'PENDING')} />
+      </Grid>
 
       <Stack gap="xs">
         <Heading level={3}>My jobs</Heading>
         {v.jobs.length === 0 ? <Text muted size="sm">No jobs in the queue.</Text> : null}
-        {v.jobs.map((j) => (
-          <Box key={j.id} padding="xs" border={j.flash ? 'accent' : false} radius="sm" background={j.flash ? 'accent' : 'none'}>
-            <Row justify="between" align="center" gap="xs">
-              <Text weight="medium" truncate>{j.name || '(unnamed)'}</Text>
-              <Badge tone={stateTone(j.state)}>{j.state}</Badge>
-            </Row>
-            <Row gap="xs" wrap>
-              <Text muted size="xs">#{j.id}</Text>
-              {j.startMs ? <RelativeTime at={j.startMs} format="duration" muted /> : null}
-              {j.reason ? <Text muted size="xs" tone="warning">{j.reason}</Text> : null}
-              {j.gpus ? <Text muted size="xs">{j.gpus} GPU</Text> : null}
-            </Row>
-          </Box>
-        ))}
+        {v.jobs.map((j) => <JobCard key={j.id} j={j} />)}
       </Stack>
-
-      {v.cluster ? (
-        <Stack gap="xs">
-          <Heading level={3}>Cluster</Heading>
-          <Meter label="CPU" a={v.cluster.cpuAlloc} t={v.cluster.cpuTotal} />
-          <Meter label="Memory" a={v.cluster.memAlloc} t={v.cluster.memTotal} text={`${gb(v.cluster.memAlloc)}/${gb(v.cluster.memTotal)}`} />
-          <Meter label="GPU" a={v.cluster.gpuUsed} t={v.cluster.gpuTotal} />
-          <Text size="xs" muted tone={v.cluster.down ? 'warning' : undefined}>{`${v.cluster.nodes} nodes: ${v.cluster.buckets} · load ${v.cluster.load}/${v.cluster.cpuTotal}`}</Text>
-        </Stack>
-      ) : null}
 
       <Stack gap="xs">
-        <Heading level={3}>GPU types</Heading>
-        {v.gpus.map((g) => (
-          <Row key={g.label} justify="between" gap="xs">
-            <Text size="sm" weight={g.flash ? 'semibold' : 'regular'}>{g.label}</Text>
-            <Text size="sm" muted>{`${g.used}/${g.total} used · queue ${g.queue}`}</Text>
-          </Row>
-        ))}
+        <Heading level={3}>GPUs</Heading>
+        <Grid columns={1} gap="sm">
+          {v.gpus.map((g) => (
+            <Box key={g.label} padding="sm" border={g.free > 0 ? 'success' : true} radius="md" background={g.flash ? 'accent' : 'card'}>
+              <Stack gap="xs">
+                <Row justify="between" align="center">
+                  <Text weight="semibold">{g.label}</Text>
+                  <Row gap="xs">
+                    {g.queue > 0 ? <Badge tone="warning">{`queue ${g.queue}`}</Badge> : null}
+                    <Badge tone={g.free > 0 ? 'success' : 'danger'}>{g.free > 0 ? `${g.free} free` : 'full'}</Badge>
+                  </Row>
+                </Row>
+                <Progress label={`${g.label} used`} labelHidden value={pct(g.used, g.total)} />
+                <Text size="xs" muted>{`${g.used} of ${g.total} in use`}</Text>
+              </Stack>
+            </Box>
+          ))}
+        </Grid>
       </Stack>
 
-      <Stack gap="sm">
+      <Cluster v={v} />
+
+      <Stack gap="xs">
         <Heading level={3}>Partitions</Heading>
         {v.parts.map((p) => (
-          <Stack key={p.name} gap="none">
-            <Row justify="between" gap="xs">
-              <Text size="sm" weight="medium">{p.name}</Text>
-              <Text size="xs" muted>{`${p.idleNodes}/${p.nodes} nodes · ${p.running}R ${p.pending}P`}</Text>
-            </Row>
-            <Meter label="CPU" a={p.cpuAlloc} t={p.cpuTotal} />
-            <Meter label="Mem" a={p.memAlloc} t={p.memTotal} text={`${gb(p.memAlloc)}/${gb(p.memTotal)}`} />
-            {p.gpuTotal ? <Meter label="GPU" a={p.gpuUsed} t={p.gpuTotal} /> : null}
-          </Stack>
+          <Collapsible key={p.name} title={`${p.name} · ${pct(p.cpuAlloc, p.cpuTotal)}% CPU · ${p.running}R ${p.pending}P`}>
+            <Stack gap="xs">
+              <Meter label="CPU" a={p.cpuAlloc} t={p.cpuTotal} />
+              <Meter label="Memory" a={p.memAlloc} t={p.memTotal} note={`${gb(p.memAlloc)} of ${gb(p.memTotal)}`} />
+              {p.gpuTotal ? <Meter label="GPU" a={p.gpuUsed} t={p.gpuTotal} /> : null}
+              <Text size="xs" muted>{`${p.idleNodes}/${p.nodes} nodes with free CPUs · ${p.running} running · ${p.pending} waiting`}</Text>
+            </Stack>
+          </Collapsible>
         ))}
       </Stack>
 
       <Collapsible title={`Nodes (${v.nodeList.length})`}>
-        <Stack gap="xs">
-          {v.nodeList.map((n) => (
-            <Stack key={n.name} gap="none">
-              <Row justify="between" gap="xs">
-                <Text size="xs" weight="medium">{n.name}</Text>
-                <Text size="xs" muted tone={n.bad ? 'warning' : undefined}>{`${n.state} · ${n.partitions}`}</Text>
-              </Row>
-              <Text size="xs" muted>{`CPU ${n.cpuAlloc}/${n.cpuTotal} · load ${n.load} · mem ${gb(n.memAlloc)}/${gb(n.memTotal)}${n.gpus ? ' · ' + n.gpus : ''}`}</Text>
+        <Stack gap="sm">
+          {[...groups].map(([part, nodes]) => (
+            <Stack key={part} gap="xs">
+              <Text size="xs" weight="semibold" muted>{part}</Text>
+              {nodes.map((n) => (
+                <Box key={n.name}>
+                  <Stack gap="none">
+                    <Row justify="between" gap="xs" align="center">
+                      <Row gap="xs" align="center">
+                        <Text size="xs" tone={n.bad ? 'danger' : n.cpuAlloc ? 'accent' : 'success'}>●</Text>
+                        <Text size="xs" weight="medium">{n.name}</Text>
+                      </Row>
+                      <Text size="xs" muted>{`${n.state}${n.gpus ? ' · ' + n.gpus : ''}`}</Text>
+                    </Row>
+                    <Progress label={`${n.name} CPU ${n.cpuAlloc}/${n.cpuTotal}`} labelHidden value={pct(n.cpuAlloc, n.cpuTotal)} />
+                  </Stack>
+                </Box>
+              ))}
             </Stack>
           ))}
         </Stack>
       </Collapsible>
 
       <Stack gap="none">
-        <Row gap="xs">
-          <Text muted size="xs">checked </Text>
-          {v.checkedAt ? <RelativeTime at={v.checkedAt} format="short" muted /> : <Text muted size="xs">never</Text>}
+        <Row gap="xs" align="center">
+          <Text size="xs" tone={live ? 'success' : v.conn === 'sshkey' ? 'danger' : 'warning'}>●</Text>
+          <Text size="xs" muted>{v.tunnel || `via ${v.transport || '…'}`}</Text>
         </Row>
         <Row gap="xs">
           <Text muted size="xs">last change </Text>
@@ -159,16 +265,14 @@ export default function Panel() {
         </Row>
       </Stack>
 
-      <Collapsible title="Connection & notifications" defaultOpen={!live}>
+      <Collapsible title="Connection & notifications" defaultOpen={!live && v.conn !== 'connecting'}>
         <Stack gap="sm">
-          <Text muted size="xs">Data path: {v.transport || '…'}{v.user ? ` · user ${v.user}` : ''}</Text>
+          <Text muted size="xs">{`Data path: ${v.transport || '…'}${v.user ? ` · user ${v.user}` : ''}`}</Text>
           <Switch label="Notify on my job state changes" checked={v.notify} onChange={(on) => plugin.request('notify.set', { on })} />
-          <Input label="Dashboard token (http path only)" type="password" placeholder={v.hasToken ? 'saved — paste to replace' : 'paste token'}
+          <Input label="Dashboard token" type="password" placeholder={v.hasToken ? 'saved — paste to replace' : 'paste token'}
             value={read(tokenDraft)} onChange={(t) => set(tokenDraft, t)} />
-          <Row gap="xs">
-            <Button size="xs" onPress={async () => { await plugin.request('token.set', { token: read(tokenDraft) }); set(tokenDraft, '') }}>Save token</Button>
-          </Row>
-          <Text muted size="xs">Path, URL, SSH host and workspace hint are under Settings → Adroit Monitor.</Text>
+          <Button size="xs" onPress={async () => { await plugin.request('token.set', { token: read(tokenDraft) }); set(tokenDraft, '') }}>Save token</Button>
+          <Text muted size="xs">SSH host, user, local port and key file are under Settings → Adroit Monitor.</Text>
         </Stack>
       </Collapsible>
     </Stack>

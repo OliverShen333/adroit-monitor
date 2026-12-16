@@ -13,6 +13,7 @@ async function until(f: () => boolean, ms = 3000) { const t = Date.now(); while 
 
 function setup(readLines: () => string[], extra: Record<string, unknown> = {}) {
   return mockHost({
+    settings: { transport: 'terminal' },
     results: {
       'workspace.list': { workspaces: [{ id: 'w1', kind: 'worktree', name: 'isonade', path: '/h/orca/adroit-monitor/isonade', branch: 'x', hostId: 'runtime:r1' }], truncated: false },
       'terminal.list': { terminals: [] },

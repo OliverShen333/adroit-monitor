@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "adroit-monitor",
   "name": "Adroit Monitor",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Live Slurm status for Princeton Adroit: my jobs, free GPUs and queues in the right sidebar, with a status bar item and job notifications.",
   "engines": {
     "orca": ">=1.4.259"
@@ -21,13 +21,19 @@
       }
     ],
     "commands": [
-      { "id": "open", "title": "Adroit Monitor: Show panel" },
-      { "id": "reconnect", "title": "Adroit Monitor: Reconnect" }
+      {
+        "id": "open",
+        "title": "Adroit Monitor: Show panel"
+      },
+      {
+        "id": "reconnect",
+        "title": "Adroit Monitor: Reconnect"
+      }
     ],
     "statusBarItems": [
       {
         "id": "status",
-        "text": "Adroit: connecting…",
+        "text": "Adroit: connecting\u2026",
         "icon": "gauge",
         "tooltip": "Adroit Slurm monitor",
         "command": "open"
@@ -37,10 +43,16 @@
       {
         "key": "transport",
         "title": "Data path",
-        "description": "auto = direct HTTP when a token is saved, otherwise a background terminal in your Adroit workspace (no setup). ssh runs the feed over `ssh <host>`.",
+        "description": "auto = the plugin runs an SSH tunnel (`tunnel`) to the dashboard and reads it over HTTP; needs passwordless SSH and the dashboard token. terminal/ssh are fallbacks.",
         "type": "string",
         "default": "auto",
-        "enum": ["auto", "terminal", "http", "ssh"]
+        "enum": [
+          "auto",
+          "tunnel",
+          "terminal",
+          "http",
+          "ssh"
+        ]
       },
       {
         "key": "url",
@@ -51,10 +63,32 @@
       },
       {
         "key": "sshHost",
-        "title": "SSH host (ssh path)",
-        "description": "Passed to `ssh -o BatchMode=yes`. Needs passwordless access.",
+        "title": "SSH host",
+        "description": "Adroit login host for the tunnel (and the ssh feed fallback). Needs passwordless SSH.",
         "type": "string",
         "default": "adroit.princeton.edu"
+      },
+      {
+        "key": "sshUser",
+        "title": "SSH user",
+        "type": "string",
+        "default": "xs3425"
+      },
+      {
+        "key": "tunnelPort",
+        "title": "Local tunnel port",
+        "description": "Local port forwarded to the dashboard (8620 on adroit). If something already answers /healthz there, it is used and no tunnel is started.",
+        "type": "integer",
+        "default": 8620,
+        "minimum": 1024,
+        "maximum": 65535
+      },
+      {
+        "key": "sshIdentity",
+        "title": "SSH identity file (optional)",
+        "description": "Path to a private key, e.g. C:\\\\Users\\\\you\\\\.ssh\\\\id_ed25519. Empty = ssh defaults.",
+        "type": "string",
+        "default": ""
       },
       {
         "key": "workspaceHint",
@@ -72,13 +106,29 @@
     ]
   },
   "capabilities": [
-    { "kind": "storage:own" },
-    { "kind": "settings:own" },
-    { "kind": "secrets:own" },
-    { "kind": "notifications:show" },
-    { "kind": "workspace:read" },
-    { "kind": "workspace:write" },
-    { "kind": "terminal:send" },
-    { "kind": "terminal:read" }
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    },
+    {
+      "kind": "notifications:show"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "terminal:send"
+    },
+    {
+      "kind": "terminal:read"
+    }
   ]
 }
