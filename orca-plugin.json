@@ -1,0 +1,84 @@
+{
+  "manifestVersion": 2,
+  "id": "adroit-monitor",
+  "name": "Adroit Monitor",
+  "version": "0.1.0",
+  "description": "Live Slurm status for Princeton Adroit: my jobs, free GPUs and queues in the right sidebar, with a status bar item and job notifications.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "adroit",
+        "title": "Adroit",
+        "icon": "gauge",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "commands": [
+      { "id": "open", "title": "Adroit Monitor: Show panel" },
+      { "id": "reconnect", "title": "Adroit Monitor: Reconnect" }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "Adroit: connecting…",
+        "icon": "gauge",
+        "tooltip": "Adroit Slurm monitor",
+        "command": "open"
+      }
+    ],
+    "settings": [
+      {
+        "key": "transport",
+        "title": "Data path",
+        "description": "auto = direct HTTP when a token is saved, otherwise a background terminal in your Adroit workspace (no setup). ssh runs the feed over `ssh <host>`.",
+        "type": "string",
+        "default": "auto",
+        "enum": ["auto", "terminal", "http", "ssh"]
+      },
+      {
+        "key": "url",
+        "title": "Dashboard URL (http path)",
+        "description": "Where this computer reaches the dashboard, e.g. a local forward of port 8620. The token is stored in the panel's Connection section, never here.",
+        "type": "string",
+        "default": "http://127.0.0.1:8620"
+      },
+      {
+        "key": "sshHost",
+        "title": "SSH host (ssh path)",
+        "description": "Passed to `ssh -o BatchMode=yes`. Needs passwordless access.",
+        "type": "string",
+        "default": "adroit.princeton.edu"
+      },
+      {
+        "key": "workspaceHint",
+        "title": "Adroit workspace (terminal path)",
+        "description": "Text matched against workspace path and name on the paired server. Empty picks the first workspace on a paired server whose path contains adroit-monitor.",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "notify",
+        "title": "Notify on my job state changes",
+        "type": "boolean",
+        "default": true
+      }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "settings:own" },
+    { "kind": "secrets:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "terminal:send" },
+    { "kind": "terminal:read" }
+  ]
+}

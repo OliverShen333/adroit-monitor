@@ -1,0 +1,68 @@
+import { assert, test } from 'orca/testing'
+import { describe as describeEvent, JobWatch, Monitor, statusText } from './model'
+import { job, snap } from './fixtures'
+
+test('view: tiles, GPUs merged by type, elapsed start time', () => {
+  const m = new Monitor()
+  m.apply(snap([job('1', 'RUNNING'), job('2', 'PENDING')], { a100Used: 3 }), 1_000_000)
+  const v = m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: true }, 1_000_000)
+  assert.equal(v.running, 1)
+  assert.equal(v.pending, 1)
+  assert.deepEqual(v.gpus.map((g) => [g.label, g.free, g.total]), [['A100', 1, 4], ['MIG 3g.20gb', 1, 8], ['A40', 0, 2]])
+  assert.equal(v.jobs[0].startMs, 1_000_000 - 600_000)
+  assert.equal(v.jobs[1].reason, 'Priority')
+  assert.equal(v.parts.length, 2)
+  assert.equal(statusText(v).text, 'Adroit: 1 running · 1 pending')
+})
+
+test('changes flash and update lastChangeAt; ticking fields do not count', () => {
+  const m = new Monitor()
+  m.apply(snap([job('1', 'PENDING')]), 1000)
+  const quiet = m.apply(snap([job('1', 'PENDING', { elapsed_s: 5 })]), 2000)
+  assert.deepEqual(quiet.changed, [])
+  assert.equal(m.lastChangeAt, 1000)
+  const r = m.apply(snap([job('1', 'RUNNING')], { a100Used: 2 }), 3000)
+  assert.deepEqual(r.changed.sort(), ['fast', 'mine'])
+  const v = m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: false }, 3500)
+  assert.equal(v.jobs[0].flash, true)
+  assert.equal(v.gpus[0].flash, true)
+  assert.equal(m.view({ conn: 'live', transport: 'http', error: '', notify: true, hasToken: false }, 9000).jobs[0].flash, false)
+})
+
+test('SSE update (sections + meta) merges into the snapshot', () => {
+  const m = new Monitor()
+  m.apply(snap([job('1', 'RUNNING')], { now: 1000 }), 5000)
+  m.apply({ sections: { mine: { jobs: [] } }, meta: { user: 'xs3425', now: 1010, polled: { mine: 1009 } } }, 6000)
+  assert.equal(m.jobs(6000).length, 0)
+  assert.equal(m.gpus().length, 3)
+  m.tick({ now: 1020, checked: { mine: 1018 } }, 7000)
+  assert.equal(m.checkedAt, 7000 - 2000)
+})
+
+test('job events: pending->running, then completed via history; first snapshot is only a baseline', () => {
+  const m = new Monitor(); const w = new JobWatch()
+  m.apply(snap([job('1', 'PENDING')])); assert.deepEqual(w.update(m, 0), [])
+  m.apply(snap([job('1', 'RUNNING')]))
+  assert.deepEqual(w.update(m, 1), [{ id: '1', name: 'job1', from: 'PENDING', to: 'RUNNING' }])
+  m.apply(snap([]))                       // left the queue, history not updated yet
+  assert.deepEqual(w.update(m, 2), [])
+  m.apply(snap([], { history: [{ id: '1', state: 'FAILED' }] }))
+  assert.deepEqual(w.update(m, 3), [{ id: '1', name: 'job1', from: null, to: 'FAILED' }])
+  assert.equal(w.pendingGone(), 0)
+})
+
+test('job leaves without history: finished after the grace period; restored state notifies', () => {
+  const m = new Monitor(); const w = new JobWatch(1000)
+  w.load([['9', { state: 'RUNNING', name: 'old' }]])
+  m.apply(snap([]))
+  assert.deepEqual(w.update(m, 0), [])
+  assert.deepEqual(w.update(m, 1500), [{ id: '9', name: 'old', from: null, to: 'FINISHED' }])
+  assert.equal(describeEvent({ id: '9', name: 'old', from: null, to: 'TIMEOUT' }).title, 'Adroit job timeout')
+  assert.equal(describeEvent({ id: '9', name: 'old', from: 'PENDING', to: 'RUNNING' }).title, 'Adroit job started')
+})
+
+test('status text for offline and auth', () => {
+  const base: any = { running: 0, pending: 0 }
+  assert.equal(statusText({ ...base, conn: 'offline' }).text, 'Adroit offline')
+  assert.equal(statusText({ ...base, conn: 'auth' }).tone, 'danger')
+})
