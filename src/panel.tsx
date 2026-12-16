@@ -1,6 +1,6 @@
 // Compact Adroit Slurm dashboard for the right sidebar. State lives in the worker; this only renders it.
 import {
-  atom, Badge, Box, Button, Callout, Collapsible, Heading, Input, plugin, read, RelativeTime, Row, set, Stack, Switch, Text,
+  atom, Badge, Box, Button, Callout, Collapsible, Heading, Input, plugin, Progress, read, RelativeTime, Row, set, Stack, Switch, Text,
   type PanelContext
 } from 'orca'
 import type { ViewState } from './protocol'
@@ -16,6 +16,21 @@ async function load(call: () => Promise<ViewState>): Promise<void> {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(plugin.on('state.changed', (v) => { set(view, v as ViewState); set(failed, '') }))
   void load(() => plugin.request('state.get'))
+}
+
+const pct = (a: number, t: number) => (t > 0 ? Math.min(100, Math.round((100 * a) / t)) : 0)
+const gb = (mb: number) => (mb >= 1048576 ? (mb / 1048576).toFixed(1) + ' TB' : Math.round(mb / 1024) + ' GB')
+
+function Meter({ label, a, t, text }: { label: string; a: number; t: number; text?: string }) {
+  return (
+    <Stack gap="none">
+      <Row justify="between" gap="xs">
+        <Text size="xs" weight="medium">{label}</Text>
+        <Text size="xs" muted>{text ?? `${a}/${t}`} · {`${pct(a, t)}%`}</Text>
+      </Row>
+      <Progress label={label} labelHidden value={pct(a, t)} />
+    </Stack>
+  )
 }
 
 const stateTone = (s: string) => (s === 'RUNNING' ? 'success' : s === 'PENDING' ? 'warning' : 'neutral') as 'success' | 'warning' | 'neutral'
@@ -84,8 +99,18 @@ export default function Panel() {
         ))}
       </Stack>
 
+      {v.cluster ? (
+        <Stack gap="xs">
+          <Heading level={3}>Cluster</Heading>
+          <Meter label="CPU" a={v.cluster.cpuAlloc} t={v.cluster.cpuTotal} />
+          <Meter label="Memory" a={v.cluster.memAlloc} t={v.cluster.memTotal} text={`${gb(v.cluster.memAlloc)}/${gb(v.cluster.memTotal)}`} />
+          <Meter label="GPU" a={v.cluster.gpuUsed} t={v.cluster.gpuTotal} />
+          <Text size="xs" muted tone={v.cluster.down ? 'warning' : undefined}>{`${v.cluster.nodes} nodes: ${v.cluster.buckets} · load ${v.cluster.load}/${v.cluster.cpuTotal}`}</Text>
+        </Stack>
+      ) : null}
+
       <Stack gap="xs">
-        <Heading level={3}>GPUs</Heading>
+        <Heading level={3}>GPU types</Heading>
         {v.gpus.map((g) => (
           <Row key={g.label} justify="between" gap="xs">
             <Text size="sm" weight={g.flash ? 'semibold' : 'regular'}>{g.label}</Text>
@@ -94,15 +119,34 @@ export default function Panel() {
         ))}
       </Stack>
 
-      <Stack gap="xs">
+      <Stack gap="sm">
         <Heading level={3}>Partitions</Heading>
         {v.parts.map((p) => (
-          <Row key={p.name} justify="between" gap="xs">
-            <Text size="sm">{p.name}</Text>
-            <Text size="sm" muted>{p.idleNodes}/{p.nodes} nodes · {p.cpuIdle} CPU free · {p.running}R {p.pending}P</Text>
-          </Row>
+          <Stack key={p.name} gap="none">
+            <Row justify="between" gap="xs">
+              <Text size="sm" weight="medium">{p.name}</Text>
+              <Text size="xs" muted>{`${p.idleNodes}/${p.nodes} nodes · ${p.running}R ${p.pending}P`}</Text>
+            </Row>
+            <Meter label="CPU" a={p.cpuAlloc} t={p.cpuTotal} />
+            <Meter label="Mem" a={p.memAlloc} t={p.memTotal} text={`${gb(p.memAlloc)}/${gb(p.memTotal)}`} />
+            {p.gpuTotal ? <Meter label="GPU" a={p.gpuUsed} t={p.gpuTotal} /> : null}
+          </Stack>
         ))}
       </Stack>
+
+      <Collapsible title={`Nodes (${v.nodeList.length})`}>
+        <Stack gap="xs">
+          {v.nodeList.map((n) => (
+            <Stack key={n.name} gap="none">
+              <Row justify="between" gap="xs">
+                <Text size="xs" weight="medium">{n.name}</Text>
+                <Text size="xs" muted tone={n.bad ? 'warning' : undefined}>{`${n.state} · ${n.partitions}`}</Text>
+              </Row>
+              <Text size="xs" muted>{`CPU ${n.cpuAlloc}/${n.cpuTotal} · load ${n.load} · mem ${gb(n.memAlloc)}/${gb(n.memTotal)}${n.gpus ? ' · ' + n.gpus : ''}`}</Text>
+            </Stack>
+          ))}
+        </Stack>
+      </Collapsible>
 
       <Stack gap="none">
         <Row gap="xs">

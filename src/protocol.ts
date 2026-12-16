@@ -13,7 +13,18 @@ export interface JobView {
   flash: boolean
 }
 export interface GpuView { label: string; free: number; used: number; total: number; queue: number; flash: boolean }
-export interface PartView { name: string; idleNodes: number; nodes: number; cpuIdle: number; cpuTotal: number; running: number; pending: number; flash: boolean }
+export interface PartView {
+  name: string; idleNodes: number; nodes: number; cpuIdle: number; cpuAlloc: number; cpuTotal: number
+  memAlloc: number; memTotal: number; gpuUsed: number; gpuTotal: number; running: number; pending: number; flash: boolean
+}
+export interface NodeView {
+  name: string; partitions: string; state: string; bad: boolean; cpuAlloc: number; cpuTotal: number
+  memAlloc: number; memTotal: number; load: number; gpus: string
+}
+export interface ClusterView {
+  nodes: number; down: number; cpuAlloc: number; cpuTotal: number; memAlloc: number; memTotal: number
+  gpuUsed: number; gpuTotal: number; load: number; buckets: string
+}
 
 export interface ViewState {
   conn: Conn
@@ -26,6 +37,8 @@ export interface ViewState {
   jobs: JobView[]
   gpus: GpuView[]
   parts: PartView[]
+  nodeList: NodeView[]
+  cluster: ClusterView | null
   /** Epoch ms (client clock) of the last poll the server reported. */
   checkedAt: number | null
   lastChangeAt: number | null

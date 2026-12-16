@@ -1,5 +1,5 @@
 // Pure logic: merge dashboard data, build the compact view, detect job transitions.
-import type { GpuView, JobView, PartView, ViewState } from './protocol'
+import type { ClusterView, GpuView, JobView, NodeView, PartView, ViewState } from './protocol'
 
 export const FINAL = ['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'OUT_OF_MEMORY', 'NODE_FAIL', 'PREEMPTED', 'BOOT_FAIL', 'DEADLINE']
 const FLASH_MS = 4000
@@ -86,9 +86,29 @@ export class Monitor {
 
   parts(): PartView[] {
     return (this.data.fast?.partitions ?? []).map((p: Json): PartView => ({
-      name: p.name, idleNodes: p.nodes_idle + p.nodes_mixed, nodes: p.nodes_total, cpuIdle: p.cpu_idle, cpuTotal: p.cpu_total,
+      name: p.name, idleNodes: p.nodes_idle + p.nodes_mixed, nodes: p.nodes_total, cpuIdle: p.cpu_idle, cpuAlloc: p.cpu_alloc ?? 0,
+      cpuTotal: p.cpu_total, memAlloc: p.mem_alloc ?? 0, memTotal: p.mem_total ?? 0, gpuUsed: p.gpu_used ?? 0, gpuTotal: p.gpu_total ?? 0,
       running: p.running, pending: p.pending_effective ?? p.pending, flash: false
     }))
+  }
+
+  nodeList(): NodeView[] {
+    return (this.data.fast?.nodes ?? []).map((n: Json): NodeView => ({
+      name: n.node, partitions: (n.partitions ?? []).join(','), state: n.state, bad: ['down', 'drain', 'other'].includes(n.bucket),
+      cpuAlloc: n.cpu_alloc, cpuTotal: n.cpu_total, memAlloc: n.mem_alloc, memTotal: n.mem_total, load: n.load ?? 0,
+      gpus: Object.values(n.gpus ?? {}).map((g: any) => `${g.label} ${g.used}/${g.total}`).join(' ')
+    }))
+  }
+
+  cluster(): ClusterView | null {
+    const c = this.data.fast?.cluster
+    if (!c || c.cpu_total === undefined) return null
+    const b = c.buckets ?? {}
+    return {
+      nodes: c.nodes, down: (b.down ?? 0) + (b.drain ?? 0) + (b.other ?? 0), cpuAlloc: c.cpu_alloc, cpuTotal: c.cpu_total,
+      memAlloc: c.mem_alloc ?? 0, memTotal: c.mem_total ?? 0, gpuUsed: c.gpu_used ?? 0, gpuTotal: c.gpu_total ?? 0, load: c.load ?? 0,
+      buckets: Object.entries(b).map(([k, v]) => `${v} ${k}`).join(' · ')
+    }
   }
 
   finalState(id: string): string | null {
@@ -101,7 +121,7 @@ export class Monitor {
     for (const [k, t] of this.flash) if (t <= now) this.flash.delete(k)
     const jobs = this.jobs(now)
     return {
-      ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(),
+      ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,
       checkedAt: this.checkedAt, lastChangeAt: this.lastChangeAt
     }

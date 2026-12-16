@@ -71,12 +71,28 @@ export interface TerminalDeps {
   staleMs?: number
 }
 
+const isWindowsPath = (p: string) => /^[A-Za-z]:|^\\\\|^\/[A-Za-z]:/.test(p)
+const isAdroitPath = (p: string) => /^\/(home|scratch\/network)\/xs3425(\/|$)/.test(p)
+
+/** Which workspace's terminal runs the feed. Never a Windows path; the paired server may report any hostId. */
 export function pickWorkspace(list: any[], hint: string): any | null {
-  const rt = list.filter((w) => typeof w.hostId === 'string' && w.hostId.startsWith('runtime:'))
+  const ok = list.filter((w) => !isWindowsPath(String(w.path ?? '')))
+  const text = (w: any) => (String(w.path) + ' ' + String(w.name) + ' ' + String(w.project ?? '')).toLowerCase()
   const h = hint.trim().toLowerCase()
-  const match = (w: any, s: string) => (String(w.path) + ' ' + String(w.name) + ' ' + String(w.project ?? '')).toLowerCase().includes(s)
-  if (h) return rt.find((w) => match(w, h)) ?? null
-  return rt.find((w) => match(w, 'adroit-monitor')) ?? rt[0] ?? null
+  if (h) { const m = ok.find((w) => text(w).includes(h)); if (m) return m }
+  return (
+    ok.find((w) => String(w.path).includes('adroit-monitor')) ??
+    ok.find((w) => isAdroitPath(String(w.path))) ??
+    ok.find((w) => typeof w.hostId === 'string' && w.hostId.startsWith('runtime:')) ??
+    null
+  )
+}
+
+/** First rows of workspace.list, for the "nothing matched" message. */
+export function diagnose(list: any[]): string {
+  if (!list.length) return 'workspace.list returned no workspaces.'
+  const rows = list.slice(0, 10).map((w) => `${w.hostId ?? 'null'} ${String(w.path).slice(0, 70)}`)
+  return `workspace.list returned ${list.length}: ` + rows.join(' | ') + (list.length > 10 ? ' …' : '')
 }
 
 export class TerminalTransport implements Transport {
@@ -95,7 +111,7 @@ export class TerminalTransport implements Transport {
   private async ensureTerminal(forceNew: boolean): Promise<void> {
     const list = await this.d.host.call('workspace.list')
     const ws = pickWorkspace(list.workspaces ?? [], await this.d.hint())
-    if (!ws) throw new Error('No workspace on a paired Orca server found. Connect "Princeton Adroit" in Orca, or set the workspace hint in plugin settings.')
+    if (!ws) throw new Error('No Adroit workspace found (need a Linux path such as /home/xs3425/… or one containing adroit-monitor; or set the workspace hint in plugin settings). ' + diagnose(list.workspaces ?? []))
     const saved = await this.d.storage.get('terminalId')
     if (saved && !forceNew) {
       const ts = await this.d.host.call('terminal.list', { workspaceId: ws.id })

@@ -9,7 +9,9 @@ const base: ViewState = {
     { id: '12', name: 'eval', state: 'PENDING', reason: 'Priority', partition: 'gpu', gpus: 1, startMs: null, flash: true }
   ],
   gpus: [{ label: 'A100', free: 0, used: 4, total: 4, queue: 0, flash: false }, { label: 'MIG 3g.20gb', free: 1, used: 7, total: 8, queue: 2, flash: true }, { label: 'A40', free: 0, used: 2, total: 2, queue: 0, flash: false }],
-  parts: [{ name: 'gpu', idleNodes: 3, nodes: 3, cpuIdle: 112, cpuTotal: 192, running: 13, pending: 33, flash: false }],
+  parts: [{ name: 'gpu', idleNodes: 3, nodes: 3, cpuIdle: 112, cpuAlloc: 80, cpuTotal: 192, memAlloc: 688128, memTotal: 3000000, gpuUsed: 12, gpuTotal: 14, running: 13, pending: 33, flash: false }],
+  nodeList: [{ name: 'adroit-h11g3', partitions: 'gpu', state: 'mixed', bad: false, cpuAlloc: 12, cpuTotal: 96, memAlloc: 98304, memTotal: 1000000, load: 3, gpus: 'A40 2/2' }],
+  cluster: { nodes: 19, down: 1, cpuAlloc: 312, cpuTotal: 1024, memAlloc: 2103552, memTotal: 9972000, gpuUsed: 12, gpuTotal: 14, load: 204, buckets: '10 idle · 8 mixed · 1 down' },
   checkedAt: Date.now() - 2000, lastChangeAt: Date.now() - 60_000
 }
 const requests = (state: () => ViewState) => ({
@@ -19,7 +21,7 @@ const requests = (state: () => ViewState) => ({
 test('renders tiles, jobs, GPUs and partitions from the worker state', async () => {
   const view = await mount(panel, { host: mockHost({ requests: requests(() => base) }) })
   const text = JSON.stringify(view.tree())
-  for (const s of ['My running', 'Free A100', '1/8', 'train', 'RUNNING', 'Priority', 'queue 2', 'checked', 'last change', 'Partitions']) assert.ok(text.includes(s), s)
+  for (const s of ['My running', 'Free A100', '1/8', 'train', 'RUNNING', 'Priority', 'queue 2', 'checked', 'last change', 'Partitions', 'Cluster', '19 nodes', '30%', 'Nodes (1)', 'adroit-h11g3', '2.0 TB']) assert.ok(text.includes(s), s)
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })

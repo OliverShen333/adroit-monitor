@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { FEED_B64, FEED_COMMAND } from './feedScript'
-import { FeedParser, HttpTransport, pickWorkspace, SshTransport, TerminalTransport, type Sink } from './transports'
+import { diagnose, FeedParser, HttpTransport, pickWorkspace, SshTransport, TerminalTransport, type Sink } from './transports'
 import { job, snap } from './fixtures'
 
 const inflate = (b64: string) => inflateSync(Buffer.from(b64, 'base64')).toString()
@@ -130,4 +130,21 @@ test('ssh transport: parses feed from stdout; reports permission denied as auth'
   assert.ok(spawned[0].args.includes('BatchMode=yes') && spawned[0].args.includes('adroit.princeton.edu'))
   assert.equal(r.data.length, 1)
   assert.ok(r.ev.some((e) => e.startsWith('down:auth:ssh needs non-interactive')))
+})
+
+test('pickWorkspace works when the paired server reports local hostIds and Linux paths', () => {
+  const win = { id: 'w', hostId: 'local', path: 'C:\\Users\\me\\proj', name: 'adroit-monitor' }
+  const uncw = { id: 'u', hostId: 'local', path: '\\\\wsl.localhost\\Ubuntu\\home\\x', name: 'x' }
+  const scratch = { id: 's', hostId: 'local', path: '/scratch/network/xs3425/eg_take_home', name: 'eg' }
+  const home = { id: 'h', hostId: 'local', path: '/home/xs3425/orca/workspaces/foo/bar', name: 'bar' }
+  const am = { id: 'a', hostId: 'local', path: '/home/xs3425/orca/workspaces/adroit-monitor/isonade', name: 'isonade' }
+  assert.equal(pickWorkspace([win, uncw, scratch, home, am], '')?.id, 'a')   // adroit-monitor first
+  assert.equal(pickWorkspace([win, scratch, home], '')?.id, 's')              // then an xs3425 Linux path
+  assert.equal(pickWorkspace([win, home, scratch], 'EG_take')?.id, 's')       // hint on any host, case-insensitive
+  assert.equal(pickWorkspace([win, uncw], ''), null)                          // never a Windows path
+  assert.equal(pickWorkspace([win, { id: 'r', hostId: 'runtime:z', path: '/data/x' }], '')?.id, 'r')
+  assert.equal(pickWorkspace([{ id: 'o', hostId: 'local', path: '/home/other/x' }], ''), null)
+  const d = diagnose([win, home])
+  assert.ok(d.includes('workspace.list returned 2') && d.includes('local /home/xs3425'))
+  assert.equal(diagnose([]), 'workspace.list returned no workspaces.')
 })
