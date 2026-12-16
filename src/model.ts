@@ -219,6 +219,8 @@ export function describe(e: JobEvent): { title: string; body: string } {
 
 export function statusText(v: ViewState): { text: string; tone: 'neutral' | 'warning' | 'danger' } {
   if (v.conn === 'live') return { text: `Adroit: ${v.running} running · ${v.pending} pending`, tone: 'neutral' }
+  if (v.conn === 'duo') return { text: 'Adroit: approve Duo on phone', tone: 'warning' }
+  if (v.conn === 'duostop') return { text: 'Adroit: Duo needed — reconnect', tone: 'warning' }
   if (v.conn === 'sshkey') return { text: 'Adroit: needs SSH key', tone: 'danger' }
   if (v.conn === 'auth') return { text: 'Adroit: auth error', tone: 'danger' }
   if (v.conn === 'connecting') return { text: 'Adroit: connecting…', tone: 'neutral' }

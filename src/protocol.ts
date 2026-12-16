@@ -1,5 +1,5 @@
 // Panel <-> worker contract (declared once; panel.tsx and worker.ts both include it).
-export type Conn = 'connecting' | 'live' | 'offline' | 'auth' | 'sshkey'
+export type Conn = 'connecting' | 'live' | 'offline' | 'auth' | 'sshkey' | 'duo' | 'duostop'
 
 export interface JobView {
   id: string

@@ -36,7 +36,7 @@ test('worker posts update the panel; offline shows a callout and Retry asks the 
   const t = JSON.stringify(view.tree())
   assert.ok(t.includes('offline') && t.includes('ECONNREFUSED'))
   state = base
-  await view.press({ text: 'Retry' })
+  await view.press({ text: 'Reconnect' })
   assert.ok(JSON.stringify(view.tree()).includes('live'))
   assert.deepEqual(view.errors, [])
   await view.unmount()
@@ -50,11 +50,23 @@ test('empty queue and auth error render', async () => {
   await view.unmount()
 })
 
-test('needs-SSH-key state shows the setup card with Retry; reconnecting state shows the countdown', async () => {
-  let s: ViewState = { ...base, conn: 'sshkey', tunnel: 'needs SSH key', error: 'The tunnel needs passwordless SSH.\n1. ssh-keygen -t ed25519\n3. Test: ssh -o BatchMode=yes xs3425@adroit.princeton.edu true\nThen press Retry.' }
-  const view = await mount(panel, { host: mockHost({ requests: requests(() => s) }) })
+test('Duo states: waiting card, paused card with the push button, key card; reconnecting countdown', async () => {
+  let s: ViewState = { ...base, conn: 'duo', tunnel: 'waiting for Duo approval on your phone…', error: 'Waiting for Duo approval on your phone…\nA Duo push was sent.' }
+  const requested: string[] = []
+  const host = mockHost({ requests: { ...requests(() => s), retry: () => { requested.push('retry'); return base } } })
+  const view = await mount(panel, { host })
   let t = JSON.stringify(view.tree())
-  assert.ok(t.includes('Set up an SSH key') && t.includes('ssh-keygen -t ed25519') && t.includes('Retry'))
+  assert.ok(t.includes('Waiting for Duo approval on your phone') && t.includes('approve Duo on your phone'))
+  s = { ...base, conn: 'duostop', tunnel: 'paused: press Reconnect', error: 'Duo push was not approved (twice in a row).' }
+  await view.post('state.changed', s)
+  t = JSON.stringify(view.tree())
+  assert.ok(t.includes('Reconnect paused') && t.includes('Reconnect (send Duo push)'))
+  await view.press({ text: 'Reconnect (send Duo push)' })
+  assert.deepEqual(requested, ['retry'])
+  s = { ...base, conn: 'sshkey', tunnel: 'needs SSH key', error: 'The server did not accept your SSH key.\n1. ssh-keygen -t ed25519\nThen press Reconnect.' }
+  await view.post('state.changed', s)
+  t = JSON.stringify(view.tree())
+  assert.ok(t.includes('SSH key not accepted') && t.includes('ssh-keygen -t ed25519') && t.includes('Duo approval'))
   s = { ...base, conn: 'offline', tunnel: 'reconnecting in 8s', error: 'network/VPN? ssh: Could not resolve hostname' }
   await view.post('state.changed', s)
   t = JSON.stringify(view.tree())

@@ -72,8 +72,8 @@ function Tile({ label, value, flash, tone }: { label: string; value: string; fla
 
 function Header({ v }: { v: ViewState }) {
   const live = v.conn === 'live'
-  const tone: Tone = live ? 'success' : v.conn === 'connecting' ? 'neutral' : v.conn === 'offline' ? 'warning' : 'danger'
-  const label = live ? 'live' : v.conn === 'connecting' ? 'connecting' : v.conn === 'offline' ? 'offline' : v.conn === 'sshkey' ? 'needs SSH key' : 'auth error'
+  const tone: Tone = live ? 'success' : v.conn === 'connecting' ? 'neutral' : v.conn === 'offline' || v.conn === 'duo' || v.conn === 'duostop' ? 'warning' : 'danger'
+  const label = live ? 'live' : v.conn === 'connecting' ? 'connecting' : v.conn === 'offline' ? 'offline' : v.conn === 'duo' ? 'approve Duo on your phone' : v.conn === 'duostop' ? 'paused' : v.conn === 'sshkey' ? 'needs SSH key' : 'auth error'
   return (
     <Row justify="between" align="center">
       <Stack gap="none">
@@ -85,20 +85,39 @@ function Header({ v }: { v: ViewState }) {
           {v.checkedAt ? <RelativeTime at={v.checkedAt} format="short" muted /> : null}
         </Row>
       </Stack>
-      <Button size="xs" variant="ghost" icon="refresh" tooltip="Reconnect now" onPress={() => load(() => plugin.request('retry'))}>Retry</Button>
+      <Button size="xs" variant="ghost" icon="refresh" tooltip="Reconnect now (sends a Duo push)" onPress={() => load(() => plugin.request('retry'))}>Reconnect</Button>
     </Row>
   )
 }
 
 function Problem({ v }: { v: ViewState }) {
   if (v.conn === 'live' || !v.error) return null
+  if (v.conn === 'duo') {
+    const [head, ...rest] = v.error.split('\n')
+    return (
+      <Callout tone="warning" title={head}>
+        <Text size="xs">{rest.join(' ')}</Text>
+      </Callout>
+    )
+  }
+  if (v.conn === 'duostop') {
+    const [head, ...rest] = v.error.split('\n')
+    return (
+      <Callout tone="warning" title="Reconnect paused">
+        <Stack gap="sm">
+          <Text size="xs">{[head, ...rest].join(' ')}</Text>
+          <Button size="xs" icon="refresh" onPress={() => load(() => plugin.request('retry'))}>Reconnect (send Duo push)</Button>
+        </Stack>
+      </Callout>
+    )
+  }
   if (v.conn === 'sshkey') {
     return (
-      <Callout tone="danger" title="Set up an SSH key">
+      <Callout tone="danger" title="SSH key not accepted">
         <Stack gap="sm">
-          <Text size="xs">The plugin opens its own SSH tunnel to Adroit, which must log in without a password or Duo.</Text>
-          <Code block>{v.error.replace(/^.*?\n/, '').replace(/\nThen press Retry\.$/, '')}</Code>
-          <Button size="xs" icon="refresh" onPress={() => load(() => plugin.request('retry'))}>I’ve set it up — Retry</Button>
+          <Text size="xs">The plugin opens its own SSH tunnel to Adroit. Duo approval on your phone is handled by the plugin, but the server must accept your SSH key first.</Text>
+          <Code block>{v.error.replace(/^.*?\n/, '').replace(/\nThen press Reconnect\.$/, '')}</Code>
+          <Button size="xs" icon="refresh" onPress={() => load(() => plugin.request('retry'))}>I’ve set it up — Reconnect</Button>
         </Stack>
       </Callout>
     )

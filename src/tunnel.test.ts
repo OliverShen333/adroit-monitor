@@ -1,46 +1,71 @@
 import { assert, test } from 'orca/testing'
 import { EventEmitter } from 'node:events'
-import { classifySsh, SSH_KEY_HELP, TunnelTransport, type Sink, type Transport } from './transports'
+import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { ASKPASS_CMD, ASKPASS_SH } from './askpassScript'
+import { classifySsh, DUO_STOPPED, sshArgs, TunnelTransport, type Sink, type Transport } from './transports'
+import { statusText } from './model'
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms))
 class Child extends EventEmitter { stderr = new EventEmitter(); killed = false; kill() { this.killed = true; this.emit('close', null) } }
 
-function rig(opts: { probeOk?: () => boolean; onSpawn?: (c: Child, n: number) => void } = {}) {
-  const ev: string[] = []; const infos: string[] = []; const children: Child[] = []; const spawns: string[][] = []
+const PARTIAL = 'debug1: Server accepts key: C:\\Users\\olive/.ssh/id_ed25519 ED25519 SHA256:Q/1b0Z\nAuthenticated using "publickey" with partial success.\ndebug1: Authentications that can continue: keyboard-interactive\n'
+const DENIED = PARTIAL + 'xs3425@adroit.princeton.edu: Permission denied (keyboard-interactive).\n'
+
+/** Scripted ssh: `plan(n, child, forwardUp)` decides what attempt n does. */
+function rig(plan: (n: number, c: Child, up: () => void) => void, o: { probeOk?: () => boolean; autoDuo?: boolean; gapMs?: number } = {}) {
+  const ev: string[] = []; const infos: string[] = []; const children: Child[] = []; const spawns: { args: string[]; env: Record<string, string>; at: number }[] = []
   const httpStarts = { n: 0, stops: 0 }
-  const sink: Sink = { data() {}, tick() {}, live() {}, down: (k, m) => ev.push(`${k}:${m}`) }
+  const sink: Sink = { data() {}, tick() {}, live() {}, down: (k, m) => ev.push(`${k}:${m.split('\n')[0]}`) }
   let forwardUp = false
   const t = new TunnelTransport(sink, {
     host: async () => 'adroit.princeton.edu', user: async () => 'xs3425', port: async () => 8620, identity: async () => '',
-    spawn: (cmd, args) => {
-      assert.equal(cmd, 'ssh'); spawns.push(args)
+    env: async () => ({ SSH_ASKPASS: '/tmp/askpass.sh', SSH_ASKPASS_REQUIRE: 'force', DISPLAY: 'x:0', ADROIT_DUO_ANSWER: 'push' }),
+    spawn: (cmd, args, env) => {
+      assert.equal(cmd, 'ssh'); spawns.push({ args, env, at: Date.now() })
       const c = new Child(); children.push(c); forwardUp = false; c.on('close', () => { forwardUp = false })
-      setTimeout(() => { opts.onSpawn?.(c, children.length); if (!c.killed) forwardUp = true }, 3)
+      const n = children.length
+      setTimeout(() => plan(n, c, () => { if (!c.killed) forwardUp = true }), 3)
       return c as any
     },
-    probe: async () => (opts.probeOk ? opts.probeOk() : forwardUp),
+    probe: async () => (o.probeOk ? o.probeOk() : forwardUp),
     http: (): Transport => ({ start: () => { httpStarts.n++ }, stop: () => { httpStarts.stops++ } }),
     setInfo: (x) => infos.push(x), log: () => {},
-    t: { backoffMin: 10, backoffMax: 40, healthEvery: 8, waitUpMs: 200, pollUp: 2, healthyMs: 30 }
+    autoDuo: async () => o.autoDuo !== false, duoGapMs: async () => o.gapMs ?? 60,
+    t: { backoffMin: 10, backoffMax: 40, healthEvery: 8, waitUpMs: 120, pollUp: 2, healthyMs: 30, gapPoll: 5 }
   })
   return { t, ev, infos, children, spawns, httpStarts }
 }
+const approve = (n: number, c: Child, up: () => void) => { c.stderr.emit('data', PARTIAL); setTimeout(up, 8) }
+const deny = (n: number, c: Child) => { c.stderr.emit('data', DENIED); c.emit('close', 255) }
 
-test('spawns the OpenSSH tunnel with the documented options and reads over http once it is up', async () => {
-  const r = rig()
-  r.t.start(); await wait(40)
-  assert.deepEqual(r.spawns[0].slice(0, 9), ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3'])
-  assert.ok(r.spawns[0].includes('StrictHostKeyChecking=accept-new'))
-  assert.ok(r.spawns[0].join(' ').includes('-L 8620:127.0.0.1:8620 xs3425@adroit.princeton.edu'))
-  assert.equal(r.httpStarts.n, 1)
-  assert.ok(r.infos.includes('connected via tunnel'))
+test('ssh is started with askpass env, key+Duo auth options and keepalives (no BatchMode)', async () => {
+  const r = rig(approve)
+  r.t.start(); await wait(60)
+  const a = r.spawns[0].args.join(' ')
+  assert.ok(!a.includes('BatchMode'))
+  for (const o of ['PreferredAuthentications=publickey,keyboard-interactive', 'NumberOfPasswordPrompts=1', 'ExitOnForwardFailure=yes', 'ServerAliveInterval=15', 'ServerAliveCountMax=4', 'TCPKeepAlive=yes', 'StrictHostKeyChecking=accept-new', '-L 8620:127.0.0.1:8620 xs3425@adroit.princeton.edu'])
+    assert.ok(a.includes(o), o)
+  assert.equal(r.spawns[0].env.SSH_ASKPASS_REQUIRE, 'force')
+  assert.ok(r.spawns[0].env.SSH_ASKPASS && r.spawns[0].env.DISPLAY && r.spawns[0].env.ADROIT_DUO_ANSWER === 'push')
+  assert.ok(sshArgs(8621, 'h', '', 'C:\\k').join(' ').includes('-i C:\\k -o IdentitiesOnly=yes'))
   r.t.stop()
-  assert.equal(r.children[0].killed, true)
-  assert.equal(r.httpStarts.stops >= 1, true)
 })
 
-test('an existing tunnel on the port is reused and no ssh is spawned', async () => {
-  const r = rig({ probeOk: () => true })
+test('partial success -> waiting for Duo -> approved -> connected (one push)', async () => {
+  const r = rig(approve)
+  r.t.start(); await wait(60)
+  assert.ok(r.ev.some((e) => e.startsWith('duo:Waiting for Duo approval on your phone')))
+  assert.ok(r.infos.includes('waiting for Duo approval on your phone…'))
+  assert.ok(r.infos.includes('connected via tunnel'))
+  assert.equal(r.httpStarts.n, 1)
+  assert.equal(r.spawns.length, 1)
+  r.t.stop()
+  assert.equal(r.children[0].killed, true)
+})
+
+test('an existing tunnel on the port is reused: no ssh, no push', async () => {
+  const r = rig(approve, { probeOk: () => true })
   r.t.start(); await wait(30)
   assert.equal(r.spawns.length, 0)
   assert.equal(r.httpStarts.n, 1)
@@ -48,58 +73,88 @@ test('an existing tunnel on the port is reused and no ssh is spawned', async () 
   r.t.stop()
 })
 
-test('reconnects with growing backoff when ssh exits (network), one child at a time', async () => {
-  const r = rig({ onSpawn: (c) => { c.stderr.emit('data', 'ssh: Could not resolve hostname adroit.princeton.edu'); c.emit('close', 255) } })
-  r.t.start(); await wait(160)
+test('automatic reconnect is spaced by the push gap; a drop after success waits for it', async () => {
+  const r = rig((n, c, up) => { if (n === 1) { approve(n, c, up); setTimeout(() => c.emit('close', 255), 25) } else approve(n, c, up) }, { gapMs: 80 })
+  r.t.start(); await wait(50)
+  assert.equal(r.spawns.length, 1)               // dropped at ~25 ms, next push not before 80 ms
+  assert.ok(r.infos.some((i) => i.startsWith('next Duo push in')))
+  await wait(120)
+  assert.equal(r.spawns.length, 2)
+  assert.ok(r.spawns[1].at - r.spawns[0].at >= 75, 'gap ' + (r.spawns[1].at - r.spawns[0].at))
   r.t.stop()
-  assert.ok(r.spawns.length >= 3, 'spawns: ' + r.spawns.length)
-  assert.ok(r.children.slice(0, -1).every((c) => c.killed || true))
-  assert.ok(r.ev.some((e) => e.startsWith('offline:network/VPN?')))
-  const waits = r.infos.filter((i) => i.startsWith('reconnecting in'))
-  assert.ok(waits.length >= 2)
 })
 
-test('health check failure after connecting kills the child and reconnects', async () => {
-  const r = rig()
-  r.t.start(); await wait(30)
-  assert.equal(r.httpStarts.n, 1)
-  r.children[0].emit('close', 255) // sleep/wake: ssh died
-  await wait(60)
+test('two unanswered/denied pushes in a row stop automatic reconnects; only Reconnect resumes', async () => {
+  const r = rig((n, c, up) => { if (n <= 2) deny(n, c); else approve(n, c, up) }, { gapMs: 20 })
+  r.t.start(); await wait(150)
+  assert.equal(r.spawns.length, 2)
+  assert.ok(r.ev.some((e) => e.startsWith('duostop:Duo push was not approved')))
+  assert.ok(r.infos.includes('paused: press Reconnect'))
+  await wait(100)
+  assert.equal(r.spawns.length, 2)               // still stopped, no spam
+  r.t.retry(); await wait(60)                    // the person pressed Reconnect (send Duo push)
+  assert.equal(r.spawns.length, 3)
+  assert.ok(r.infos.includes('connected via tunnel'))
   r.t.stop()
-  assert.ok(r.spawns.length >= 2)
-  assert.ok(r.httpStarts.stops >= 1)
 })
 
-test('permission denied stops retrying and shows the SSH key card; retry() tries again', async () => {
-  let n = 0
-  const r = rig({ onSpawn: (c) => { n++; c.stderr.emit('data', 'xs3425@adroit.princeton.edu: Permission denied (publickey,gssapi-keyex,password).'); c.emit('close', 255) } })
-  r.t.start(); await wait(80)
+test('manual Reconnect ignores the push gap', async () => {
+  const r = rig((n, c, up) => approve(n, c, up), { gapMs: 10 * 60_000 })
+  r.t.start(); await wait(40)
   assert.equal(r.spawns.length, 1)
-  assert.equal(n, 1)
-  const e = r.ev.find((x) => x.startsWith('sshkey:'))!
-  assert.ok(e.includes('ssh-keygen -t ed25519') && e.includes('authorized_keys') && e.includes('ssh -o BatchMode=yes xs3425@adroit.princeton.edu true'))
-  assert.ok(r.infos.includes('needs SSH key'))
   r.t.retry(); await wait(40)
   assert.equal(r.spawns.length, 2)
+  assert.equal(r.children[0].killed, true)       // one child at a time
   r.t.stop()
 })
 
-test('stop (settings change) kills the child; address-in-use with a live port is reused', async () => {
-  let r = rig()
-  r.t.start(); await wait(20); r.t.stop()
-  assert.equal(r.children.every((c) => c.killed), true)
-  // address already in use, but something healthy answers -> reuse instead of failing
-  let up = false
-  r = rig({ probeOk: () => up, onSpawn: (c) => { c.stderr.emit('data', 'bind [127.0.0.1]:8620: Address already in use'); up = true; c.emit('close', 255) } })
-  r.t.start(); await wait(60); r.t.stop()
-  assert.ok(r.httpStarts.n >= 1)
+test('auto-reconnect off: nothing is spawned until Reconnect', async () => {
+  const r = rig(approve, { autoDuo: false })
+  r.t.start(); await wait(40)
+  assert.equal(r.spawns.length, 0)
+  assert.ok(r.ev.some((e) => e.startsWith('duostop:Automatic Duo reconnect is switched off')))
+  r.t.retry(); await wait(40)
+  assert.equal(r.spawns.length, 1)
+  r.t.stop()
 })
 
-test('classifySsh', () => {
-  assert.equal(classifySsh('Permission denied (publickey)'), 'auth')
-  assert.equal(classifySsh('Enter passphrase for key'), 'auth')
+test('key not accepted (no partial success) shows the key card and stops; network errors back off', async () => {
+  let r = rig((n, c) => { c.stderr.emit('data', 'debug1: Authentications that can continue: publickey,keyboard-interactive\nxs3425@adroit.princeton.edu: Permission denied (publickey).\n'); c.emit('close', 255) })
+  r.t.start(); await wait(60)
+  assert.equal(r.spawns.length, 1)
+  assert.ok(r.ev.some((e) => e.startsWith('sshkey:The server did not accept your SSH key')))
+  r.t.stop()
+  r = rig((n, c) => { c.stderr.emit('data', 'ssh: Could not resolve hostname adroit.princeton.edu'); c.emit('close', 255) })
+  r.t.start(); await wait(120); r.t.stop()
+  assert.ok(r.spawns.length >= 3)
+  assert.ok(r.ev.some((e) => e.startsWith('offline:network/VPN?')))
+})
+
+test('stop (settings change) kills the child', async () => {
+  const r = rig((n, c, up) => { c.stderr.emit('data', PARTIAL) })
+  r.t.start(); await wait(20)
+  r.t.stop()
+  assert.equal(r.children.every((c) => c.killed), true)
+})
+
+test('status bar text for Duo states; classifySsh', () => {
+  const b: any = { running: 0, pending: 0 }
+  assert.equal(statusText({ ...b, conn: 'duo' }).text, 'Adroit: approve Duo on phone')
+  assert.ok(statusText({ ...b, conn: 'duostop' }).text.includes('Duo'))
+  assert.equal(classifySsh('Permission denied (keyboard-interactive)'), 'auth')
   assert.equal(classifySsh('Network is unreachable'), 'network')
-  assert.equal(classifySsh('bind: Address already in use'), 'inuse')
-  assert.equal(classifySsh("'ssh' is not recognized as an internal or external command"), 'missing')
-  assert.ok(SSH_KEY_HELP.includes('Retry'))
+  assert.ok(DUO_STOPPED.includes('Reconnect (send Duo push)'))
+})
+
+test('askpass helper: embedded copies match the files; the sh helper answers only Duo prompts', () => {
+  assert.equal(ASKPASS_SH, readFileSync(new URL('../askpass/askpass.sh', import.meta.url), 'utf8'))
+  assert.equal(ASKPASS_CMD.replace(/\r\n/g, '\n'), readFileSync(new URL('../askpass/askpass.cmd', import.meta.url), 'utf8'))
+  if (process.platform === 'win32') return
+  const run = (prompt: string, env: Record<string, string> = {}) => spawnSync('sh', ['-c', ASKPASS_SH + '\n', 'askpass', prompt], { env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8' })
+  const duo = run('Duo two-factor login for xs3425\n\nEnter a passcode or select one of the following options:\n\n 1. Duo Push to XXX-XXX-1234\n\nPasscode or option (1-2): ')
+  assert.equal(duo.status, 0); assert.equal(duo.stdout.trim(), 'push')
+  assert.equal(run('Passcode or option (1-2): ', { ADROIT_DUO_ANSWER: '1' }).stdout.trim(), '1')
+  for (const p of ["xs3425@adroit.princeton.edu's password: ", 'Enter passphrase for key /home/x/.ssh/id_ed25519: ']) {
+    const r = run(p); assert.notEqual(r.status, 0); assert.equal(r.stdout, '')
+  }
 })

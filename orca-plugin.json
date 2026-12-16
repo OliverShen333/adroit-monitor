@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "adroit-monitor",
   "name": "Adroit Monitor",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Live Slurm status for Princeton Adroit: my jobs, free GPUs and queues in the right sidebar, with a status bar item and job notifications.",
   "engines": {
     "orca": ">=1.4.259"
@@ -43,7 +43,7 @@
       {
         "key": "transport",
         "title": "Data path",
-        "description": "auto = the plugin runs an SSH tunnel (`tunnel`) to the dashboard and reads it over HTTP; needs passwordless SSH and the dashboard token. terminal/ssh are fallbacks.",
+        "description": "auto = the plugin runs its own SSH tunnel (key + Duo push) and reads the dashboard over HTTP. terminal/ssh/http are fallbacks.",
         "type": "string",
         "default": "auto",
         "enum": [
@@ -64,7 +64,7 @@
       {
         "key": "sshHost",
         "title": "SSH host",
-        "description": "Adroit login host for the tunnel (and the ssh feed fallback). Needs passwordless SSH.",
+        "description": "Adroit login host for the tunnel (and the ssh feed fallback).",
         "type": "string",
         "default": "adroit.princeton.edu"
       },
@@ -89,6 +89,28 @@
         "description": "Path to a private key, e.g. C:\\\\Users\\\\you\\\\.ssh\\\\id_ed25519. Empty = ssh defaults.",
         "type": "string",
         "default": ""
+      },
+      {
+        "key": "autoDuo",
+        "title": "Auto-reconnect with Duo push",
+        "description": "Connect/reconnect automatically (sends a Duo push to your phone). Off = you press Reconnect each time.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "duoGapMin",
+        "title": "Minimum minutes between automatic Duo pushes",
+        "type": "integer",
+        "default": 10,
+        "minimum": 1,
+        "maximum": 240
+      },
+      {
+        "key": "duoAnswer",
+        "title": "Duo answer",
+        "description": "What the plugin types at the Duo prompt (push, or 1/2/3 for a device option).",
+        "type": "string",
+        "default": "push"
       },
       {
         "key": "workspaceHint",

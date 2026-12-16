@@ -11,7 +11,7 @@ export interface Sink {
   live(): void
   /** Optional status line (tunnel state). */
   info?(text: string): void
-  down(kind: 'offline' | 'auth' | 'sshkey', message: string): void
+  down(kind: 'offline' | 'auth' | 'sshkey' | 'duo' | 'duostop', message: string): void
 }
 export interface Transport { start(): void; stop(): void }
 
@@ -273,22 +273,28 @@ export class SshTransport implements Transport {
   }
 }
 
-// ------------------------------------------------------------------ tunnel (the plugin owns `ssh -L`)
+// ------------------------------------------------------------------ tunnel (the plugin owns `ssh -L`, with Duo)
 export type ChildLike = { stderr?: any; stdout?: any; on(ev: string, cb: (...a: any[]) => void): any; kill(sig?: string): any }
 export interface TunnelDeps {
   host: () => Promise<string>
   user: () => Promise<string>
   port: () => Promise<number>
   identity: () => Promise<string>
-  spawn: (cmd: string, args: string[]) => ChildLike
+  /** Spawn ssh; `env` holds the askpass variables to add to the process environment. */
+  spawn: (cmd: string, args: string[], env: Record<string, string>) => ChildLike
+  /** Askpass variables (SSH_ASKPASS, SSH_ASKPASS_REQUIRE, DISPLAY, ADROIT_DUO_ANSWER...). */
+  env: () => Promise<Record<string, string>>
   /** GET <base>/healthz; true when it answers 200. */
   probe: (base: string) => Promise<boolean>
   /** The http transport that reads through the tunnel (created per start). */
   http: (base: string) => Transport
   setInfo: (text: string) => void
+  autoDuo: () => Promise<boolean>
+  /** Minimum ms between automatic Duo pushes. */
+  duoGapMs: () => Promise<number>
   log: (m: string) => void
   /** Timing overrides for tests. */
-  t?: { backoffMin?: number; backoffMax?: number; healthyMs?: number; healthEvery?: number; waitUpMs?: number; pollUp?: number }
+  t?: { backoffMin?: number; backoffMax?: number; healthyMs?: number; healthEvery?: number; waitUpMs?: number; pollUp?: number; gapPoll?: number }
 }
 
 export type SshFailure = 'auth' | 'inuse' | 'network' | 'missing' | 'other'
@@ -299,13 +305,29 @@ export function classifySsh(err: string): SshFailure {
   if (/ENOENT|not recognized|not found/i.test(err)) return 'missing'
   return 'other'
 }
+/** The server took the key but wants a second factor (Duo), as `-v` reports it. */
+const DUO_RE = /partial success|authentications that can continue: keyboard-interactive\s*$/im
+export const isDuoStage = (err: string): boolean => DUO_RE.test(err)
+/** A key that the server did not accept at all (no partial success). */
+
 export const SSH_KEY_HELP = [
-  'The tunnel needs passwordless SSH (no Duo/password prompt). One-time setup on Windows (PowerShell):',
+  'The server did not accept your SSH key. One-time setup on Windows (PowerShell):',
   '1. ssh-keygen -t ed25519   (press Enter for the defaults)',
   '2. type $env:USERPROFILE\\.ssh\\id_ed25519.pub | ssh <user>@<host> "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"   (log in the normal way once)',
-  '3. Test: ssh -o BatchMode=yes <user>@<host> true   (must print nothing and not ask for anything)',
-  'Then press Retry.'
+  'Duo approval on your phone is still needed afterwards; the plugin handles that itself.',
+  'Then press Reconnect.'
 ].join('\n')
+export const DUO_WAIT = 'Waiting for Duo approval on your phone…\nA Duo push was sent. Approve it within about a minute; the tunnel then connects by itself.'
+export const DUO_STOPPED = 'Duo push was not approved (twice in a row), so automatic reconnects are paused to avoid spamming your phone.\nPress “Reconnect (send Duo push)” when you are ready to approve.'
+export const DUO_MANUAL = 'Automatic Duo reconnect is switched off. Press “Reconnect (send Duo push)” to connect.'
+
+export function sshArgs(port: number, host: string, user: string, identity: string): string[] {
+  const id = identity.trim()
+  return ['-N', '-v', '-o', 'PreferredAuthentications=publickey,keyboard-interactive', '-o', 'NumberOfPasswordPrompts=1',
+    '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4', '-o', 'TCPKeepAlive=yes',
+    '-o', 'StrictHostKeyChecking=accept-new', '-o', 'ConnectTimeout=20', ...(id ? ['-i', id, '-o', 'IdentitiesOnly=yes'] : []),
+    '-L', `${port}:127.0.0.1:8620`, user ? `${user}@${host}` : host]
+}
 
 export class TunnelTransport implements Transport {
   private stopped = true
@@ -314,13 +336,19 @@ export class TunnelTransport implements Transport {
   private http: Transport | null = null
   private timers = new Set<any>()
   private backoff = 0
-  private needsKey = false
+  private lastPushAt = 0
+  private unanswered = 0
+  private manual = false
   constructor(private sink: Sink, private d: TunnelDeps) {}
 
-  start(): void { this.stopped = false; this.needsKey = false; void this.cycle(++this.gen) }
+  /** Start (an automatic start: may be held back by the Duo policy). */
+  start(): void { this.stopped = false; void this.cycle(++this.gen) }
   stop(): void { this.stopped = true; this.gen++; this.teardown() }
-  /** Retry now (e.g. after the person set up a key). */
-  retry(): void { this.stop(); this.start() }
+  /** The person pressed Reconnect: connect now, send a Duo push, clear the "paused" state. */
+  retry(): void { this.teardown(); this.gen++; this.stopped = false; this.manual = true; this.unanswered = 0; this.backoff = 0; void this.cycle(this.gen) }
+
+  /** Re-read the dashboard (new token) without touching ssh, so no new Duo push. */
+  restartHttp(): void { if (this.http) { this.http.stop(); this.http.start() } }
 
   private teardown(): void {
     for (const t of this.timers) clearTimeout(t)
@@ -329,57 +357,80 @@ export class TunnelTransport implements Transport {
     const c = this.child; this.child = null
     try { c?.kill() } catch { /* already gone */ }
   }
-  private sleep(ms: number, gen: number): Promise<void> {
-    return new Promise((res) => { const t = setTimeout(() => { this.timers.delete(t); res() }, ms); this.timers.add(t); void gen })
+  private sleep(ms: number): Promise<void> {
+    return new Promise((res) => { const t = setTimeout(() => { this.timers.delete(t); res() }, ms); this.timers.add(t) })
   }
   private live(gen: number): boolean { return !this.stopped && gen === this.gen }
 
-  /** One connect attempt plus its supervision; loops with backoff until stopped. */
   private async cycle(gen: number): Promise<void> {
     const T = this.d.t ?? {}
+    let first = true
     while (this.live(gen)) {
       const port = await this.d.port()
       const base = `http://127.0.0.1:${port}`
-      let healthyAt = 0
-      let own = false
       let err = ''
       let exited: Promise<number | string> | null = null
+      let own = false
+      let duoSeen = false
+
       if (await this.d.probe(base)) {
-        own = true; this.d.setInfo('using your own tunnel on port ' + port)
+        own = true
       } else {
-        const host = await this.d.host(); const user = await this.d.user(); const id = (await this.d.identity()).trim()
-        const args = ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3',
-          '-o', 'StrictHostKeyChecking=accept-new', ...(id ? ['-i', id, '-o', 'IdentitiesOnly=yes'] : []), '-L', `${port}:127.0.0.1:8620`, user ? `${user}@${host}` : host]
+        // Duo policy: automatic connects/reconnects are held back; a manual one goes straight through.
+        const manual = this.manual; this.manual = false
+        if (!manual) {
+          if (first && !(await this.d.autoDuo())) { this.d.setInfo('paused: press Reconnect'); this.sink.down('duostop', DUO_MANUAL); return }
+          const gap = await this.d.duoGapMs()
+          while (this.live(gen) && this.lastPushAt && Date.now() - this.lastPushAt < gap) {
+            const left = gap - (Date.now() - this.lastPushAt)
+            this.d.setInfo(`next Duo push in ${left >= 60000 ? Math.ceil(left / 60000) + ' min' : Math.ceil(left / 1000) + ' s'}`)
+            await this.sleep(Math.min(left, T.gapPoll ?? 5000))
+          }
+          if (!this.live(gen)) return
+          if (!(await this.d.autoDuo())) { this.d.setInfo('paused: press Reconnect'); this.sink.down('duostop', DUO_MANUAL); return }
+        }
+        first = false
+        const args = sshArgs(port, await this.d.host(), await this.d.user(), await this.d.identity())
         this.d.setInfo('connecting tunnel…')
-        let child: ChildLike
-        try { child = this.d.spawn('ssh', args) } catch (e: any) { child = null as any; err = String(e?.message ?? e) }
+        let child: ChildLike | null = null
+        try { child = this.d.spawn('ssh', args, await this.d.env()) } catch (e: any) { err = String(e?.message ?? e) }
         if (child) {
           this.child = child
+          const c = child
           exited = new Promise((res) => {
-            child.stderr?.on('data', (c: any) => { err = (err + String(c)).slice(-600) })
-            child.on('error', (e: any) => { err += String(e?.message ?? e); res('error') })
-            child.on('close', (code: any) => res(code ?? 'signal'))
+            c.stderr?.on('data', (chunk: any) => {
+              err = (err + String(chunk)).slice(-4000)
+              if (!duoSeen && DUO_RE.test(err)) {
+                duoSeen = true; this.lastPushAt = Date.now()
+                this.d.setInfo('waiting for Duo approval on your phone…')
+                this.sink.down('duo', DUO_WAIT)
+              }
+            })
+            c.on('error', (e: any) => { err += String(e?.message ?? e); res('error') })
+            c.on('close', (code: any) => res(code ?? 'signal'))
           })
         } else exited = Promise.resolve('error')
       }
-      // wait until the forward answers (or ssh dies / times out)
-      const upBy = Date.now() + (T.waitUpMs ?? 20000)
+
+      // wait until the forward answers (or ssh exits / the wait runs out)
+      const upBy = Date.now() + (T.waitUpMs ?? 120000)
       let up = own
       while (!up && this.live(gen) && Date.now() < upBy) {
-        const r = await Promise.race([exited!.then(() => 'exit'), this.d.probe(base).then((ok) => (ok ? 'up' : 'no')), this.sleep(T.pollUp ?? 400, gen).then(() => 'wait')])
+        const r = await Promise.race([exited!.then(() => 'exit'), this.d.probe(base).then((ok) => (ok ? 'up' : 'no')), this.sleep(T.pollUp ?? 500).then(() => 'wait')])
         if (r === 'up') up = true
         else if (r === 'exit') break
-        else if (r === 'no') await this.sleep(T.pollUp ?? 400, gen)
+        else if (r === 'no') await this.sleep(T.pollUp ?? 500)
       }
       if (!this.live(gen)) return
+
       if (up) {
-        healthyAt = Date.now()
-        this.d.setInfo(own ? 'using your own tunnel on port ' + port : 'connected via tunnel')
+        this.unanswered = 0
+        const healthyAt = Date.now()
+        this.d.setInfo(own ? `using your own tunnel on port ${port}` : 'connected via tunnel')
         this.http = this.d.http(base); this.http.start()
-        // supervise: health checks until the child exits or the port stops answering
         let bad = 0
         for (;;) {
-          const r = await Promise.race([exited ? exited.then(() => 'exit') : new Promise<string>(() => {}), this.sleep(T.healthEvery ?? 10000, gen).then(() => 'check')])
+          const r = await Promise.race([exited ? exited.then(() => 'exit') : new Promise<string>(() => {}), this.sleep(T.healthEvery ?? 10000).then(() => 'check')])
           if (!this.live(gen)) return
           if (r === 'exit') break
           bad = (await this.d.probe(base)) ? 0 : bad + 1
@@ -389,25 +440,33 @@ export class TunnelTransport implements Transport {
         this.http?.stop(); this.http = null
         if (!this.live(gen)) return
       }
-      // the attempt ended: kill the child, classify why
+
       const child = this.child; this.child = null
       try { child?.kill() } catch { /* ignore */ }
       const kind = classifySsh(err)
-      if (kind === 'auth') {
-        this.needsKey = true
+      const duoFailure = duoSeen || isDuoStage(err)
+      if (!up && kind === 'auth' && duoFailure) {
+        // key accepted, second factor not completed (denied, timed out or no answer)
+        this.unanswered++
+        if (!this.lastPushAt) this.lastPushAt = Date.now()
+        if (this.unanswered >= 2) { this.d.setInfo('paused: press Reconnect'); this.sink.down('duostop', DUO_STOPPED); return }
+        this.sink.down('offline', 'Duo was not approved. Will try again with a new push later.')
+        continue // the policy at the top of the loop spaces the next push
+      }
+      if (!up && kind === 'auth') {
         this.d.setInfo('needs SSH key')
         this.sink.down('sshkey', SSH_KEY_HELP.replace(/<user>@<host>/g, `${await this.d.user()}@${await this.d.host()}`))
-        return // stop retrying until Retry
+        return
       }
       if (kind === 'inuse' && (await this.d.probe(base))) { this.backoff = 0; continue }
       const min = T.backoffMin ?? 2000, max = T.backoffMax ?? 60000
       const wait = Math.min(max, this.backoff === 0 ? min : this.backoff * 2)
       this.backoff = wait
       const hint = kind === 'network' ? 'network/VPN? ' : kind === 'inuse' ? `port ${port} is in use by something else; choose another local port in settings. ` : kind === 'missing' ? 'OpenSSH client (ssh) not found on this computer. ' : ''
+      const last = err.trim().split('\n').filter((l) => !/^debug\d/.test(l)).pop() ?? ''
       this.d.setInfo(`reconnecting in ${Math.round(wait / 1000)}s`)
-      this.sink.down('offline', `${hint}${err.trim().split('\n').pop() ?? ''}`.trim() || 'Tunnel closed')
-      await this.sleep(wait, gen)
+      this.sink.down('offline', `${hint}${last}`.trim() || 'Tunnel closed')
+      await this.sleep(wait)
     }
   }
-  get needsSshKey(): boolean { return this.needsKey }
 }
