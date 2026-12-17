@@ -44,7 +44,10 @@ export interface ClusterView {
 /** Last hour from the server's ring buffer, one point per `step` seconds (about 120). `t` are epoch seconds (server clock). Gaps stay gaps. */
 export interface TrendData { step: number; t: number[]; free: number[]; wait: number[]; gwait: number[]; gpu: number[]; mine: number[] }
 /** A job of mine that finished in the last 24 h (from sacct). */
-export interface RecentJob { id: string; name: string; state: string; elapsedS: number; endMs: number; cpus: number; gpus: number }
+export interface RecentJob { id: string; name: string; state: string; elapsedS: number; endMs: number; cpus: number; gpus: number; partition: string }
+
+export interface ClassNow { run: { n: number; u: number }; wait: { n: number; u: number }; blocked: { n: number; u: number }; held: { n: number; u: number }; users: { u: string; cores: number; jobs: number }[] }
+export interface Class30 { at: number; days: number; by: { k: 'student' | 'grad' | 'other'; users: number; jobs: number; core_h: number }[] }
 
 export interface QueueView {
   /** One row per resource, measured in that resource (cores or GPUs); n = jobs. wait competes with a new job, limit/dep/other are blocked, run includes suspended (susp). */
@@ -149,6 +152,9 @@ export interface ViewState {
   recent: RecentJob[]
   /** Everyone's queue (null until the first cluster poll). */
   queue: QueueView | null
+  /** Partition class right now (running cores, waiting, who runs there) and over the last 30 days by account kind (sacct, refreshed at most every 30 min). */
+  cls: ClassNow | null
+  class30: Class30 | null
   /** CPUs / GPUs held by my running jobs. */
   myCpus: number
   myGpus: number

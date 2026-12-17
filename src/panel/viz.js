@@ -6,7 +6,7 @@ import { esc, parseLimit, span, dur, headroom, askText, waiting, memMb, DEF_MEM_
 const short = (sec) => { sec = Math.max(0, Math.round(sec)); return sec < 90 ? `${sec}\u00a0s` : sec < 5400 ? `${Math.round(sec / 60)}\u00a0min` : sec < 129600 ? `${Math.round(sec / 3600)}\u00a0h` : `${Math.round(sec / 86400)}\u00a0d` }
 
 const sum = (a) => a.reduce((x, y) => x + y, 0)
-const shortNode = (n) => n.replace(/^adroit-/, '')
+export const shortNode = (n) => n.replace(/^adroit-/, '')
 const resWord = (l) => l.replace('MIG 3g.20gb', 'MIG')
 
 // ------------------------------------------------------------------ node map
@@ -26,30 +26,32 @@ function nodeCells(n, me) {
   for (let i = 0; i < usable; i++) cells.push('f')
   return { cells, free: usable, idle, mine, noMem: idle - usable }
 }
-function nodeTip(n, c, me) {
+function nodeTip(n, c, me, div = 1024) {
   const who = (n.users ?? []).map((u) => `${u[0] === me ? 'you' : u[0]} ${u[1]} cores${u[2] ? `, ${u[2]} GPU` : ''}`).join('; ')
-  const gb = (mb) => `${Math.round(mb / 1024)} GB`
+  const gb = (mb) => `${Math.round(mb / div)} GB`
   return `${n.name}${n.bad ? ` (${n.state}, not usable)` : ''}\n${c.free} of ${n.cpuTotal} cores free${c.noMem ? `, ${c.noMem} more idle but without memory` : ''}${c.free ? `\nOne job here could use up to ${c.free} cores (memory included)` : ''}\n${gb(Math.max(0, n.memTotal - n.memAlloc))} of ${gb(n.memTotal)} memory free${who ? `\nRunning: ${who}` : ''}`
 }
-function nodeBlock(n, v, cols = 8) {
-  const c = nodeCells(n, v.user)
+/** One node as a block of core cells. opts: div (MB per GB in the hover), cls (extra class), tag (small marker after the name, with its own hover), sub (a line under the name). */
+export function nodeBlock(n, v, cols = 8, opts = {}) {
+  const c = nodeCells(n, v.user), tip = nodeTip(n, c, v.user, opts.div) + (opts.more ? `\n${opts.more}` : '')
   const rows = Math.ceil(n.cpuTotal / cols), cs = 10, gp = 2
   const W = cols * (cs + gp) - gp, H = rows * (cs + gp) - gp
   const rects = c.cells.map((k, i) => `<rect class="c-${k}" x="${(i % cols) * (cs + gp)}" y="${Math.floor(i / cols) * (cs + gp)}" width="${cs}" height="${cs}" rx="2"/>`).join('')
-  return `<div class="nb ${n.bad ? 'bad' : ''}" title="${esc(nodeTip(n, c, v.user))}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(nodeTip(n, c, v.user).replace(/\n/g, '. '))}">${rects}</svg>
-<div class="nl"><span translate="no">${esc(shortNode(n.name))}</span><b class="num">${n.bad ? '–' : c.free}</b></div></div>`
+  return `<div class="nb ${n.bad ? 'bad' : ''} ${opts.cls ?? ''}" title="${esc(tip)}"><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(tip.replace(/\n/g, '. '))}">${rects}</svg>
+<div class="nl"><span translate="no">${esc(shortNode(n.name))}${opts.tag ? `<i class="ntag" title="${esc(opts.tagTip ?? '')}">${esc(opts.tag)}</i>` : ''}</span><b class="num">${n.bad ? '–' : c.free}</b></div>${opts.sub ? `<div class="nsub">${esc(opts.sub)}</div>` : ''}</div>`
 }
-const nodeSort = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })
+export const nodeSort = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })
 export const legend = (items) => `<div class="lg">${items.map(([cls, t]) => `<span><i class="sw ${cls}"></i>${esc(t)}</span>`).join('')}</div>`
 
+export const CLASS_NOTE = 'Slurm accepts grad jobs here; Princeton policy not confirmed.'
 /** Compact, muted third block: the class partition (shares nodes with all; its rules are not confirmed, so it is never counted in my numbers). */
 function classBlock(v) {
   const nodes = (v.nodeList ?? []).filter((n) => { const ps = n.partitions.split(','); return ps.includes('class') && !ps.includes('all') && !n.bad })
   if (!nodes.length) return ''
   const shared = (v.nodeList ?? []).filter((n) => { const ps = n.partitions.split(','); return ps.includes('class') && ps.includes('all') })
   const total = sum(nodes.map((n) => n.cpuTotal)), alloc = sum(nodes.map((n) => n.cpuAlloc)), idle = Math.max(0, total - alloc)
-  const tip = `class partition, coursework only: ${idle} of ${total} cores idle on ${nodes.length} nodes that only class uses.\n${shared.length ? `${shared.map((n) => shortNode(n.name)).join(', ')} belong to both all and class; they are counted once, under Cores.\n` : ''}Its rules are not confirmed, so these cores are not in your numbers.`
-  return `<div class="cls" title="${esc(tip)}"><div class="cl-h"><span>class <em>(coursework only)</em></span><b class="num">${idle} free</b></div><div class="cl-b" role="img" aria-label="${esc(`class: ${idle} of ${total} cores free`)}"><i style="width:${Math.round((100 * alloc) / Math.max(1, total))}%"></i></div></div>`
+  const tip = `class partition: ${idle} of ${total} cores idle on ${nodes.length} nodes that only class uses.\n${shared.length ? `${shared.map((n) => shortNode(n.name)).join(', ')} belong to both all and class; they are counted once, under Cores.\n` : ''}${CLASS_NOTE}\nThese cores are not in your numbers here; the Class tab has them.`
+  return `<div class="cls" title="${esc(tip)}"><div class="cl-h"><span>class</span><b class="num">${idle} free</b></div><em class="cl-n">${CLASS_NOTE}</em><div class="cl-b" role="img" aria-label="${esc(`class: ${idle} of ${total} cores free`)}"><i style="width:${Math.round((100 * alloc) / Math.max(1, total))}%"></i></div></div>`
 }
 
 // ------------------------------------------------------------------ GPU wall
@@ -72,7 +74,7 @@ function gpuGroup(g, v, canN) {
 
 // ------------------------------------------------------------------ hero and limits
 /** Bullet: my use (ink), what I can start (accent), the cap as the track, a tick where the cluster's free resources end. */
-function bullet(cap, used, can, free, title, hero = false) {
+export function bullet(cap, used, can, free, title, hero = false) {
   const scale = Math.max(1, cap ?? used + can)
   const p = (x) => Math.min(100, (100 * x) / scale)
   return `<div class="bl ${hero ? 'hbar' : ''}" role="img" aria-label="${esc(title)}" title="${esc(title)}"><i class="u" style="width:${p(used)}%"></i><i class="cn" style="left:${p(used)}%;width:${p(Math.min(can, Math.max(0, scale - used)))}%"></i>${free != null && used + free < scale ? `<i class="tk" style="left:${p(used + free)}%"></i>` : ''}</div>`
@@ -129,7 +131,7 @@ function jobRes(j) {
   return `<div class="jres" title="${esc(tip)}">${n ? `<svg viewBox="0 0 ${n * (cs + gp) - gp} ${cs}" width="${n * (cs + gp) - gp}" height="${cs}" aria-hidden="true">${cells}</svg>` : ''}<span class="num">${esc(parts.join(' · '))}${cpus > 16 ? '' : ''}</span></div>`
 }
 
-function jobsGantt(v, now) {
+export function jobsGantt(v, now) {
   const rows = (v.jobs ?? []).slice(0, 5).map((j) => {
     const lim = parseLimit(j.limit) ?? 3600
     if (j.state === 'RUNNING' && j.startMs) { const e = (now - j.startMs) / 1000; return { j, s: -e, e: lim - e, el: e, run: true } }
@@ -164,7 +166,7 @@ function jobsGantt(v, now) {
 // ------------------------------------------------------------------ queue and people
 const QLABEL = { CPU: 'CPU cores', GPU: 'any GPU type' }
 const qLabel = (r) => QLABEL[r.key] ?? `${resWord(r.key)} GPUs`
-const plural = (n, one, many = one + 's') => `${n}\u00a0${n === 1 ? one : many}`
+export const plural = (n, one, many = one + 's') => `${n}\u00a0${n === 1 ? one : many}`
 /** Queue: one bar per resource, in cores or GPUs. The solid part is the capacity, running (blue) + free (aqua) = the total, closed by a tick labelled with it (448 total).
  *  Waiting is demand beyond the capacity, drawn after the tick as a hatched amber extension (solid amber = ahead of a new job, hatched = blocked by its own limit or a dependency);
  *  an extension longer than the capacity is clipped and the rest is a "+N". Jobs on hold and suspended jobs are only in the tooltip. CPU has its own scale, GPU rows share one. */
@@ -197,7 +199,7 @@ function queueBars(v, freeCores, only) {
     return `<div class="qr" title="${esc(tip)}"><span class="ql" translate="no">${esc(qLabel(r))}</span><div class="qb" style="width:${(100 * x.span) / scale}%">${capHtml}${ext}</div>${m ? '<b class="me-dot"></b>' : '<span></span>'}</div>`
   }).join('')}${legend([['q-run', 'running'], ['q-free', 'free'], ['q-wait', 'waiting (beyond the total)']])}</div>`
 }
-function bars(list, me, max, tipOf, valOf) {
+export function bars(list, me, max, tipOf, valOf) {
   return list.map((x) => `<div class="ur ${x.u === me ? 'me' : ''}" title="${esc(tipOf(x))}"><span class="ul" translate="no">${esc(x.u === me ? 'you' : x.u)}</span><div class="ub"><i style="width:${(100 * valOf(x)) / max}%"></i></div><span class="un num">${valOf(x)}</span></div>`).join('')
 }
 /** CPU tab: cores running and CPU jobs waiting. GPU tab: GPUs held (from the GPU holders) and users waiting for GPUs. */
@@ -269,8 +271,9 @@ export const sec = (k, title, number, body, tip = '', summary = '') => {
 }
 
 
-/** The three views: cpu, gpu (Slurm) and agents. Old saved value "cluster" means cpu. */
-export const viewOf = (ui) => (ui?.view === 'agents' ? 'agents' : ui?.view === 'gpu' ? 'gpu' : 'cpu')
+/** The four views: cpu, gpu, class (Slurm) and agents. Old saved value "cluster" means cpu. */
+export const VIEWS = ['cpu', 'gpu', 'class', 'agents']
+export const viewOf = (ui) => (VIEWS.includes(ui?.view) ? ui.view : 'cpu')
 
 /** Disk quotas: bar of used against the soft limit, amber from 80 % (bytes or files). */
 function storage(v) {

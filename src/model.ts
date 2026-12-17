@@ -134,7 +134,7 @@ export class Monitor {
   recent(now = Date.now()): RecentJob[] {
     return (this.data.slow?.history ?? [])
       .filter((h: Json) => typeof h.end_at === 'number' && h.end_at * 1000 <= now && now - h.end_at * 1000 < 86400000 && !['RUNNING', 'PENDING', 'COMPLETING', 'SUSPENDED', 'REQUEUED'].includes(String(h.state)))
-      .map((h: Json): RecentJob => ({ id: String(h.id), name: String(h.name ?? ''), state: String(h.state), elapsedS: parseElapsed(h.elapsed), endMs: h.end_at * 1000, cpus: Number(h.cpus) || 0, gpus: Number(h.gpus) || 0 }))
+      .map((h: Json): RecentJob => ({ id: String(h.id), name: String(h.name ?? ''), state: String(h.state), elapsedS: parseElapsed(h.elapsed), endMs: h.end_at * 1000, cpus: Number(h.cpus) || 0, gpus: Number(h.gpus) || 0, partition: String(h.partition ?? '') }))
   }
 
   finalState(id: string): string | null {
@@ -149,7 +149,7 @@ export class Monitor {
     return {
       ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
       limits: this.data.limits ?? null, trend: this.data.trend ?? null, agents: this.data.agents ?? null, bots: this.data.bots ?? null, agtrend: this.data.agtrend ?? null, storage: this.data.storage ?? null, reservations: this.data.slow?.reservations ?? [], version: this.version, cadence: this.cadence,
-      alerts: base.alerts ?? { ramMb: 2048, waitMin: 10 }, recent: this.recent(now), queue: this.data.fast?.queue ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
+      alerts: base.alerts ?? { ramMb: 2048, waitMin: 10 }, recent: this.recent(now), queue: this.data.fast?.queue ?? null, cls: this.data.fast?.cls ?? null, class30: this.data.slow?.class30 ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
       myGpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.gpus, 0),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,
       checkedAt: this.checkedAt, lastChangeAt: this.lastChangeAt

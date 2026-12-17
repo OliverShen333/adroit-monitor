@@ -67,7 +67,7 @@ test('GPU-node cores are one line in the GPU section, not a waffle; class is a m
   assert.ok(!h.includes('GPU nodes <em>') && !h.includes('h11g1'), 'no map of the GPU nodes')
   assert.ok(h.includes('GPU nodes: 56 idle CPU cores, usable only with a GPU') && h.indexOf('GPU nodes:') > h.indexOf('<span>GPUs'))
   const c = html()
-  assert.ok(c.includes('class <em>(coursework only)</em>') && c.includes('<b class="num">52 free</b>') && c.includes('14 belong to both all and class; they are counted once, under Cores') && !c.includes('GPU nodes:'), 'class strip counts only the class-only nodes (64 cores, 12 used), labelled coursework only')
+  assert.ok(c.includes('<em class="cl-n">Slurm accepts grad jobs here; Princeton policy not confirmed.</em>') && !c.includes('coursework') && c.includes('<b class="num">52 free</b>') && c.includes('14 belong to both all and class; they are counted once, under Cores') && !c.includes('GPU nodes:'), 'class strip counts only the class-only nodes (64 cores, 12 used), labelled coursework only')
   assert.ok(c.includes('class="hs"> / 64<'), 'hero unchanged by class cores')
 })
 
@@ -233,3 +233,77 @@ test('header tooltip says how fast it is live: every 2 s / 5 s, or slowed to 30 
   v.cadence = { mode: 'slow', mine: 30, cluster: 30, hidden_every: 30 }; assert.ok(html(v).includes('title="slowed to 30 s while hidden"'))
   v.cadence = null; assert.ok(html(v).includes('aria-live="off" title=""'))
 })
+
+// ---- Class tab (0.9.6)
+const NOTE = 'Slurm accepts grad jobs here; Princeton policy not confirmed.'
+function classView(extra: Partial<ViewState> = {}): ViewState {
+  const v = view()
+  const j = (id: string, state: string, partition: string, qos: string, cpus: number) => ({ id, name: 'c' + id, state, reason: state === 'PENDING' ? 'Priority' : '', partition, gpus: 0, startMs: state === 'RUNNING' ? NOW - 600000 : null, usedPct: 5, limit: '4:00:00', qos, cpus, mem: '8G', flash: false, estAt: null })
+  v.jobs = [j('1', 'RUNNING', 'class', 'short', 12), j('2', 'RUNNING', 'all', 'short', 8), j('3', 'PENDING', 'class', 'short', 4)] as any
+  v.nodeList = [node('adroit-08', 'class', 12, 32, [['me', 12, 0]], { memTotal: 384000, memAlloc: 40000 }), node('adroit-13', 'all,class', 10, 32, [['me', 8, 0]], { memTotal: 384000, memAlloc: 30000 }),
+    node('adroit-h11n1', 'class', 0, 128, [], { memTotal: 256000, memAlloc: 0 }), node('adroit-h11n7', 'class', 0, 96, [], { memTotal: 760000, memAlloc: 0 }), node('adroit-15', 'all', 5, 32)] as any
+  v.limits = { ...v.limits!, account: 'grad', partitions: [{ name: 'class', maxtime: '4-00:01:00', maxtime_s: 345660, qos: 'class', nodes: 4, cpus: 288, gpus: 0, default: false, state: 'UP', allow_accounts: 'ALL', mine: true, caps: { cpu_pu: 32, jobs_pu: 2 } }],
+    qos: [qos('short', { cpu_pu: 80, jobs_pu: 32 }, { cpus: 20, running: 2 }), qos('medium', { cpu_pu: 64, jobs_pu: 8 }, { cpus: 60, running: 3 }), qos('long', { cpu_pu: 48, jobs_pu: 4, grp_cpu: 130 }, { cpus: 0 })],
+    can: [{ qos: 'short', partition: 'all', kind: 'cpu', head: 60, jobs_head: 30, sub_head: 90, free: 200, can: 60, can_job: 60, limiting: 'qos' }] } as any
+  v.cls = { run: { n: 1, u: 12 }, wait: { n: 1, u: 4 }, blocked: { n: 0, u: 0 }, held: { n: 0, u: 0 }, users: [{ u: 'me', cores: 12, jobs: 1 }, { u: 'zed', cores: 20, jobs: 2 }] }
+  v.class30 = { at: NOW / 1000 - 120, days: 30, by: [{ k: 'student', users: 152, jobs: 1155, core_h: 9000 }, { k: 'grad', users: 13, jobs: 558, core_h: 5000 }, { k: 'other', users: 3, jobs: 56, core_h: 90 }] }
+  v.recent = [{ id: '9', name: 'old', state: 'COMPLETED', elapsedS: 600, endMs: NOW - 3600000, cpus: 4, gpus: 0, partition: 'class' }, { id: '8', name: 'allone', state: 'COMPLETED', elapsedS: 600, endMs: NOW - 3600000, cpus: 4, gpus: 0, partition: 'all' }] as any
+  return Object.assign(v, extra)
+}
+const chtml = (v: ViewState = classView()): string => render(v, { web: false, isLight: false, view: 'class' }, NOW).replace(/\u00a0/g, ' ')
+
+test('Class tab: four tabs, the plain note under the header, hero in use / cap and +N, jobs used / cap', () => {
+  const h = chtml()
+  assert.ok(/CPU<\/button>.*GPU<\/button>.*Class<\/button>.*Agents/s.test(h) && h.includes('data-v="class" aria-pressed="true"'), 'CPU | GPU | Class | Agents')
+  assert.ok(h.indexOf(NOTE) > h.indexOf('</header>') && h.indexOf(NOTE) < h.indexOf('class="hero'), 'note sits under the header, above the hero')
+  assert.ok(h.includes('<span class="hu">12</span><span class="hs"> / 32</span><small>cores (class)</small>'), 'caps are read from the partition data')
+  // free usable on class nodes: 08 -> 20 idle, mem 344000/3200=107 -> 20; 13 -> 22; h11n1 -> 128 idle, 80 by memory; h11n7 -> 96 = 218; class cap left 20; short head 60
+  assert.ok(h.includes('+20 can start now') && h.includes('<span class="hu">1</span><span class="hs"> / 2</span>'), h.match(/can start now[^<]*|\+0 now[^<]*/)?.[0])
+  assert.ok(h.includes('the smaller of 218 free on class nodes and 20 left on the class cap and 60 left on your short limit; left on the class cap binds'))
+})
+
+test('Class tab: +N is 0 at the running-job limit and when the job QOS is full', () => {
+  const full = classView(); full.jobs.push({ ...(full.jobs[0] as any), id: '5', cpus: 1 }); full.limits!.partitions[0].caps!.cpu_pu = 40
+  assert.ok(chtml(full).includes('+0 now: you are at your running-job limit here'))
+  const q = classView(); q.limits!.qos = q.limits!.qos.map((x) => ({ ...x, use: { ...x.use, cpus: x.caps.cpu_pu ?? 0 } }))
+  assert.ok(chtml(q).includes('+0 now: at your'), 'no room in any band')
+  const g = classView(); g.limits!.qos.find((x) => x.name === 'long')!.group = { cpus: 125, gpus: 0, running: 1, pending: 0 }
+  assert.equal(headroomClass(g).bands.find((b: any) => b.name === 'long').head, 5, 'group cap 130 - 125 limits the long band')
+})
+// @ts-ignore
+import { classHeadroom as headroomClass } from './panel/class-view.js'
+
+test('Class tab: node map marks shared nodes and highlights the biggest-memory node with its memory, free memory on hover', () => {
+  const h = chtml()
+  const block = (n: string) => h.split('<div class="nb').find((x) => x.includes(`>${n}<`) || x.includes(`>${n}<i`))!
+  assert.ok(block('13').includes('<i class="ntag" title="also in all">all</i>') && !block('08').includes('ntag'), 'only the shared node carries "all"')
+  const big = block('h11n7')
+  assert.ok(big.includes('760 GB node') && block('h11n7') && h.includes('big"') && big.includes('Largest memory of any Adroit node, and only in class'), '760 GB node')
+  assert.ok(block('08').includes('344 GB of 384 GB memory free'), 'free memory per node on hover')
+  assert.ok(h.includes('wide'), 'the 96 and 128 core nodes are drawn wide')
+})
+
+test('Class tab: queue bar capacity = running + free, who uses class, my class jobs only, QOS stack', () => {
+  const h = chtml()
+  assert.ok(h.includes('class cores: 288 in all') && h.includes('class cores: 288') && h.includes('22 running (12 in 1 class job, 10 by partition-all jobs on the shared nodes), 266 free'), 'running + free = capacity')
+  assert.ok(h.includes('4 cores ahead'))
+  assert.ok(h.includes('student accounts: 152 users ran 1155 jobs, 9,000 core-hours') && /class="ur me"[^>]*title="grad accounts/.test(h), 'by account kind; mine highlighted')
+  assert.ok(/class="ur me"[^>]*title="You: 12 cores/.test(h) && h.includes('zed: 20 cores in 2 jobs'), 'running now by user, me highlighted')
+  assert.ok(h.includes('<span>Your class jobs</span>') && h.includes('class="gn"'), 'jobs section') 
+  assert.ok(h.includes('c1') && h.includes('c3') && !h.includes('>c2<'), 'only class jobs (partition class), not the job in all')
+  assert.ok(h.includes('old') && !h.includes('allone'), 'finished in 24 h, class only')
+  assert.ok(h.includes('short: you use 20 of 80 cores, 8 in all and 12 in class, together.\n60 left on your per-user cap'), 'stack row')
+  assert.ok(h.includes('<span>Your use per QOS</span>') && h.includes('class="s-cls"'))
+  assert.ok(!h.includes('coursework'))
+})
+
+test('Class tab: folds per view and keeps a one-line summary', () => {
+  const v = classView(), ui = { web: false, isLight: false, view: 'class', fold: { class: { map: true, who: true, stack: true } } }
+  const h = render(v, ui, NOW)
+  assert.ok(!h.includes('class="nmap"') && !h.includes('jobs by account') && h.includes('student 152 users') && h.includes('short 60 left, medium 4 left, long 48 left'))
+  const u: any = { view: 'cpu', fold: {} }
+  void agentAct(u, 'view', { dataset: { v: 'class' } } as any, async () => ({}))
+  void agentAct(u, 'fold', { dataset: { key: 'map' } } as any, async () => ({}))
+  assert.equal(u.view, 'class'); assert.deepEqual(u.fold, { class: { map: true } }, 'fold state is per view')
+})
+

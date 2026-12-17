@@ -3,6 +3,7 @@
 // This file holds the shared numbers (headroom), helpers and chrome; the picture-first bodies are in viz.js (Cluster) and agents-view.js (Agents).
 import { machineRoom, viewOf } from './viz.js'
 import { agentsView, needsYou } from './agents-view.js'
+import { classView } from './class-view.js'
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const clamp = (n, a = 0, b = 100) => Math.max(a, Math.min(b, n))
 export const pct = (a, t) => (t > 0 ? clamp(Math.round((100 * a) / t)) : 0)
@@ -153,7 +154,7 @@ function header(v, ui, now) {
   const stamp = v.conn === 'live' && v.checkedAt ? ago(v.checkedAt, now) : v.conn === 'live' ? '' : v.conn === 'connecting' ? 'Connecting…' : v.checkedAt ? `Last data ${ago(v.checkedAt, now)}` : 'No data yet'
   const view = viewOf(ui), n = needsYou(v)
   const tab = (id, label, extra = '') => `<button data-act="view" data-v="${id}" aria-pressed="${view === id}">${label}${extra}</button>`
-  const nav = `<nav class="vsw" aria-label="View">${tab('cpu', 'CPU')}<i aria-hidden="true"></i>${tab('gpu', 'GPU')}<i aria-hidden="true"></i>${tab('agents', 'Agents', n ? `<b class="nd" role="img" aria-label="${n} need you" title="${n} need${n === 1 ? 's' : ''} you"></b>` : '')}</nav>`
+  const nav = `<nav class="vsw" aria-label="View">${tab('cpu', 'CPU')}<i aria-hidden="true"></i>${tab('gpu', 'GPU')}<i aria-hidden="true"></i>${tab('class', 'Class')}<i aria-hidden="true"></i>${tab('agents', 'Agents', n ? `<b class="nd" role="img" aria-label="${n} need you" title="${n} need${n === 1 ? 's' : ''} you"></b>` : '')}</nav>`
   return `<header class="head"><h1>Adroit</h1>${nav}<span class="ago num" data-t aria-live="off" title="${esc(cadenceText(v))}">${esc(stamp)}</span>
 <button class="icon" data-act="retry" aria-label="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}" title="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}">${I.refresh}</button>
 ${ui.web ? `<button class="icon" data-act="theme" aria-label="Switch to ${ui.isLight ? 'dark' : 'light'} theme" title="Switch theme">${ui.isLight ? I.moon : I.sun}</button>` : `<button class="icon" data-act="settings" aria-label="Settings" aria-pressed="${!!ui.settings}" title="Settings">${I.sliders}</button>`}</header>`
@@ -197,7 +198,7 @@ export function render(v, ui, now = Date.now()) {
   if (!v) return `<div class="boot">Connecting…</div>`
   const hasData = !!(v.limits || v.cluster || v.jobs.length)
   const stale = v.conn !== 'live' && v.conn !== 'connecting'
-  const page = viewOf(ui) === 'agents' ? agentsView(v, ui, now) : machineRoom(v, ui, now)
+  const page = viewOf(ui) === 'agents' ? agentsView(v, ui, now) : viewOf(ui) === 'class' ? classView(v, ui, now) : machineRoom(v, ui, now)
   const body = hasData || v.conn === 'live' || (viewOf(ui) === 'agents' && (v.agents || v.bots)) ? `<div class="wrap ${stale ? 'stale' : ''}" data-k="wrap">${page}</div>` : ''
   return `${header(v, ui, now)}${settings(v, ui)}${notice(v)}${body}${footer(v, ui)}`
 }
