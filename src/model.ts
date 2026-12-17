@@ -112,7 +112,7 @@ export class Monitor {
       partition: String(j.partition ?? ''), gpus: Number(j.gpus) || 0,
       startMs: j.state === 'RUNNING' && typeof j.elapsed_s === 'number' ? this.mineAt - j.elapsed_s * 1000 : null,
       usedPct: usedPct(j, this.mineAt, now), limit: String(j.limit ?? ''), qos: String(j.qos ?? ''), cpus: Number(j.cpus) || 0, mem: String(j.mem ?? ''),
-      flash: (this.flash.get('job:' + j.id) ?? 0) > now
+      flash: (this.flash.get('job:' + j.id) ?? 0) > now, estAt: typeof j.est_at === 'number' ? j.est_at * 1000 : null
     }))
   }
 
@@ -168,7 +168,7 @@ export class Monitor {
     const jobs = this.jobs(now)
     return {
       ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
-      limits: this.data.limits ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
+      limits: this.data.limits ?? null, queue: this.data.fast?.queue ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
       myGpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.gpus, 0),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,
       checkedAt: this.checkedAt, lastChangeAt: this.lastChangeAt

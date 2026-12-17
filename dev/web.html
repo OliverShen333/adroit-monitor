@@ -10,7 +10,7 @@ html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-mute
 <script>if (new URLSearchParams(location.search).get('still')) document.write('<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')</script>
 </head><body class="web"><div id="app"></div><pre id="dbg" style="color:#f88;white-space:pre-wrap"></pre>
 <script>window.addEventListener('error',e=>{document.getElementById('dbg').textContent+=e.message+' '+(e.filename||'')+':'+e.lineno+'\n'});window.addEventListener('unhandledrejection',e=>{document.getElementById('dbg').textContent+='rej '+e.reason+'\n'})</script>
-<script src="/plugin/dev/mock-snapshot.js"></script>
+<script>document.write('<script src="' + (new URLSearchParams(location.search).get('snap') === 'live' ? '/plugin/.orca/live-snapshot.js' : '/plugin/dev/mock-snapshot.js') + '"><\/script>')</script>
 <script type="module">
 import { history } from '/plugin/dev/mock.js'
 const q = new URLSearchParams(location.search)

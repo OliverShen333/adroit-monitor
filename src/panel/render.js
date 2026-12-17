@@ -1,6 +1,6 @@
-// Pure rendering for the Adroit panel and web page (v0.6 "allocation ledger"): ViewState + HistoryData + UI state -> HTML string.
+// Pure rendering for the Adroit panel and web page (v0.7): ViewState + HistoryData + UI state -> HTML string.
 // No DOM access, so it is unit-tested in Node. panel.js / static/app.js morph the result into the page.
-// Sections, top to bottom: Can start now (three headroom bars), My jobs, By time limit, Cluster. See dev/design-0.6.md.
+// Sections, top to bottom: Can start now, My jobs, Queue, By time limit, Cluster. See dev/design-0.6.md and design-0.7.md.
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const clamp = (n, a = 0, b = 100) => Math.max(a, Math.min(b, n))
@@ -74,116 +74,176 @@ export function windowed(vals, step, seconds, max = 100) {
 }
 
 // ------------------------------------------------------------------ the headroom model
-/** Of equal "can start" counts, name the QOS that allows the longest job. */
-const longest = (a, b) => ((b.band?.max_s ?? 0) > (a.band?.max_s ?? 0) ? b : a)
+const lo = (...xs) => Math.min(...xs.filter((x) => x !== null && x !== undefined))
+
+/** Usable nodes of partition all with their free cores and memory: `usable` cores = min(idle, free memory / default per core). */
+export function nodesOfAll(v) {
+  return (v.nodeList ?? []).filter((n) => !n.bad && n.partitions.split(',').includes('all')).map((n) => {
+    const idle = Math.max(0, n.cpuTotal - n.cpuAlloc), freeMem = Math.max(0, n.memTotal - n.memAlloc)
+    return { name: n.name, total: n.cpuTotal, idle, freeMem, usable: Math.min(idle, Math.floor(freeMem / DEF_MEM_PER_CPU_MB)) }
+  })
+}
 
 /**
- * One row per resource: what I use, what I can start right now, what my limit allows but the cluster cannot give (or the reverse).
- * can = min(free on the nodes, my remaining QOS headroom), already computed by the server per QOS; here we pick the best QOS.
- * Returns null per resource when limits have not loaded.
+ * One block per resource. Every number the page shows for a resource (big number, bar, the two facts, the zero-case sentence) is read
+ * from the object built here, so text and bar cannot disagree:
+ *   can = min(free on the cluster, what my limit still allows [, group cap left]), 0 when I am at my running-job limit.
+ * Test-queue QOS (job limit under an hour) are recommended only when nothing longer can start.
+ * Returns null while limits have not loaded.
  */
 export function headroom(v) {
   const L = v.limits
   if (!L) return null
   const qmap = Object.fromEntries(L.qos.map((q) => [q.name, q]))
-  const withBand = (c) => ({ c, band: qmap[c.qos]?.band })
-  const pickBest = (list, key) => {
+  const band = (name) => qmap[name]?.band ?? null
+  const quick = (c) => (band(c.qos)?.max_s ?? Infinity) < 3600
+  const pickBest = (list) => {
+    const real = list.filter((c) => !quick(c) && c.can > 0)
     let best = null
-    // Test queues (a job limit under an hour) are for debugging: recommend one only when nothing longer can start.
-    const quick = (c) => (qmap[c.qos]?.band?.max_s ?? Infinity) < 3600
-    const real = list.filter((c) => !quick(c) && c[key] > 0)
-    for (const c of real.length ? real : list) { const w = withBand(c); if (!best || w.c[key] > best.c[key] || (w.c[key] === best.c[key] && longest(best, w) === w)) best = w }
-    return best?.c ?? null
+    for (const c of real.length ? real : list) if (!best || c.can > best.can || (c.can === best.can && (band(c.qos)?.max_s ?? 0) > (band(best.qos)?.max_s ?? 0))) best = c
+    // Nothing can start anywhere: explain the shortest ordinary queue, the one a new job would normally land in.
+    if (!real.length) { const ord = list.filter((c) => !quick(c)); best = (ord.length ? ord : list).reduce((a, c) => ((band(c.qos)?.max_s ?? Infinity) < (band(a.qos)?.max_s ?? Infinity) ? c : a)) }
+    return best
   }
+  /** Same resource in the other QOS that take longer jobs: what a longer request would get. */
+  const longer = (best, list) => list.filter((c) => c.qos !== best.qos && (band(c.qos)?.max_s ?? 0) > (band(best.qos)?.max_s ?? 0)).sort((a, b) => band(a.qos).max_s - band(b.qos).max_s).map((c) => ({ qos: c.qos, max_s: band(c.qos).max_s, can: c.can }))
+
+  // Free cores are spread over nodes. A job on one node can use at most what one node has free, and a core is only usable with its memory:
+  // at the default memory per core a node's usable cores are min(idle cores, free memory / default per core).
+  const nodeRows = nodesOfAll(v)
+  const top = (key) => { const m = Math.max(0, ...nodeRows.map((r) => r[key])); return { m, names: m > 0 ? nodeRows.filter((r) => r[key] === m).map((r) => r.name) : [] } }
+  const node = nodeRows.length ? { best: top('usable').m, names: top('usable').names, idleTotal: nodeRows.reduce((a, r) => a + r.idle, 0), withIdle: nodeRows.filter((r) => r.idle > 0).length,
+    memBound: nodeRows.filter((r) => r.idle > r.usable), maxMem: top('freeMem').m, maxMemNames: top('freeMem').names } : null
   // CPU
-  const cpuList = L.can.filter((c) => c.kind === 'cpu')
-  const cpuBest = pickBest(cpuList, 'can')
-  const cpuCaps = L.qos.filter((q) => !q.gpu && q.caps.cpu_pu != null).map((q) => q.caps.cpu_pu)
-  const cpuScale = Math.max(1, ...cpuCaps, v.myCpus + (cpuBest?.can ?? 0))
-  const cpuUsed = clamp(v.myCpus, 0, cpuScale)
-  const cpuCan = cpuBest ? clamp(cpuBest.can, 0, cpuScale - cpuUsed) : 0
-  const cpuHead = cpuBest?.head ?? cpuBest?.free ?? 0
-  const cpuBlk = clamp(Math.min(cpuHead, cpuScale - cpuUsed) - cpuCan, 0, cpuScale - cpuUsed - cpuCan)
-  // GPU
-  const gList = L.can.filter((c) => c.kind === 'gpu')
-  const gBest = pickBest(gList.map((c) => ({ ...c, canN: c.can_total })), 'canN')
-  const gCaps = L.qos.filter((q) => q.gpu && q.caps.gpu_pu != null).map((q) => q.caps.gpu_pu)
-  const gTotal = v.cluster?.gpuTotal ?? 0
-  const gScale = Math.max(1, ...gCaps, v.myGpus + (gBest?.can_total ?? 0), gCaps.length ? 0 : gTotal)
-  const gUsed = clamp(v.myGpus, 0, gScale)
-  const gCan = gBest ? clamp(gBest.can_total, 0, gScale - gUsed) : 0
-  const gHead = gBest ? (gBest.head ?? gTotal) : 0
-  const gBlk = clamp(Math.min(gHead, gScale - gUsed) - gCan, 0, gScale - gUsed - gCan)
-  // Memory: no per-user cap exists; cores at the default memory per core, capped by free memory on the cluster
-  const memUsedMb = v.jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + memMb(j.mem), 0)
-  const memScale = Math.max(1, cpuScale * DEF_MEM_PER_CPU_MB)
-  const freeMem = v.cluster ? Math.max(0, v.cluster.memTotal - v.cluster.memAlloc) : memScale
-  const mUsed = clamp(memUsedMb, 0, memScale)
-  const mCan = clamp(Math.min(cpuCan * DEF_MEM_PER_CPU_MB, freeMem), 0, memScale - mUsed)
-  const mBlk = clamp(Math.min(cpuHead * DEF_MEM_PER_CPU_MB, memScale - mUsed) - mCan, 0, memScale - mUsed - mCan)
-  return {
-    cpu: { scale: cpuScale, used: cpuUsed, can: cpuCan, blk: cpuBlk, best: cpuBest, qos: cpuBest ? qmap[cpuBest.qos] : null },
-    gpu: { scale: gScale, used: gUsed, can: gCan, blk: gBlk, best: gBest, qos: gBest ? qmap[gBest.qos] : null },
-    mem: { scale: memScale, used: mUsed, can: mCan, blk: mBlk, cores: cpuCan }
+  const cpuAll = L.can.filter((c) => c.kind === 'cpu').map((c) => {
+    const free = c.free ?? 0, head = c.head ?? null, grp = c.group_head ?? null
+    const free1 = node ? node.best : free  // the number is for a job on one node when node data exists
+    return { ...c, free, head, grp, multi: c.jobs_head === 0 ? 0 : Math.max(0, lo(free, head, grp)), can: c.jobs_head === 0 ? 0 : Math.max(0, lo(free1, head, grp)) }
+  })
+  const cb = pickBest(cpuAll)
+  const cq = cb ? qmap[cb.qos] : null
+  const cpu = cb && {
+    qos: cb.qos, max_s: band(cb.qos)?.max_s ?? null, free: cb.free, head: cb.head, grp: cb.grp, jobsHead: cb.jobs_head, can: cb.can, multi: cb.multi, node,
+    cap: cq?.caps.cpu_pu ?? null, used: cq?.use.cpus ?? 0, running: cq?.use.running ?? 0, jobsCap: cq?.caps.jobs_pu ?? null, longer: longer(cb, cpuAll)
   }
+  if (cpu) cpu.scale = Math.max(1, cpu.cap ?? cpu.used + cpu.can, cpu.used + cpu.can)
+  // GPU: one limit shared by all types, free GPUs counted per type
+  const gpuAll = L.can.filter((c) => c.kind === 'gpu').map((c) => {
+    const free = (c.items ?? []).reduce((a, i) => a + i.free, 0), head = c.head ?? null
+    return { ...c, free, head, can: c.jobs_head === 0 ? 0 : Math.max(0, lo(free, head)) }
+  })
+  const gb_ = pickBest(gpuAll)
+  const gq = gb_ ? qmap[gb_.qos] : null
+  const gpu = gb_ && {
+    qos: gb_.qos, max_s: band(gb_.qos)?.max_s ?? null, free: gb_.free, head: gb_.head, jobsHead: gb_.jobs_head, can: gb_.can, types: gb_.items ?? [],
+    cap: gq?.caps.gpu_pu ?? null, used: gq?.use.gpus ?? 0, longer: longer(gb_, gpuAll)
+  }
+  if (gpu) gpu.scale = Math.max(1, gpu.cap ?? gpu.used + gpu.can, gpu.used + gpu.can)
+  // Memory: no per-user cap on Adroit; cores at the default memory per core, capped by free memory on the cluster
+  const freeMem = v.cluster ? Math.max(0, v.cluster.memTotal - v.cluster.memAlloc) : Infinity
+  const mem = { cores: cpu?.can ?? 0, can: Math.min((cpu?.can ?? 0) * DEF_MEM_PER_CPU_MB, freeMem), multi: Math.min((cpu?.multi ?? 0) * DEF_MEM_PER_CPU_MB, freeMem), node }
+  return { cpu, gpu, mem }
 }
 
-const WHY = { cluster: () => 'all the free cores on the cluster', qos: (c, q) => `up to your limit of ${plural(q?.caps.cpu_pu ?? c.head, 'core')}`, group: () => 'up to the group cap, shared with other users', jobs: () => 'up to your running-job limit' }
+const queueRows = (v, kind) => (v.queue?.rows ?? []).filter((r) => r.kind === kind).reduce((a, r) => ({ waiting: a.waiting + r.waiting, held: a.held + r.held }), { waiting: 0, held: 0 })
+const upTo = (s) => (s ? `jobs up to ${span(s)}` : '')
+const sentence = (t) => t.charAt(0).toUpperCase() + t.slice(1)
 
-function cpuNote(r) {
-  const c = r.cpu.best
-  if (!c) return 'No limit data yet.'
-  if (c.can > 0) {
-    const u = r.cpu.qos?.use.cpus, cap = r.cpu.qos?.caps.cpu_pu
-    return `on ${c.qos}, ${(WHY[c.limiting] ?? WHY.cluster)(c, r.cpu.qos)}${u && cap ? `. ${u} of ${cap} in use` : ''}`
-  }
-  if (c.head === 0) return `You are at your ${c.qos} limit. Wait for a job to finish.`
-  return 'The cluster has no free cores. A new job would wait in the queue.'
-}
-function gpuNote(r, v) {
-  const g = r.gpu.best
-  if (!g) return 'No limit data yet.'
-  if (g.can_total > 0) {
-    let left = g.can_total  // the number above is capped by my limit, so is the breakdown
-    const what = g.items.filter((i) => i.can > 0).map((i) => { const n = Math.min(i.can, left); left -= n; return n ? `${n}${NB}${i.label.replace(/^MIG .*/, 'MIG')}` : '' }).filter(Boolean).join(', ')
-    const rest = g.head != null && g.head > g.can_total ? `. Your limit allows ${g.head - g.can_total} more, none free` : ''
-    return `${what} on ${g.qos}${rest}`
-  }
-  const parts = []
-  if (r.gpu.used >= r.gpu.scale) parts.push(`you hold all ${r.gpu.scale} GPUs your limit allows`)
-  if (!r.gpu.blk && g.items.every((i) => i.free === 0)) parts.push(v.cluster?.gpuTotal ? `all ${v.cluster.gpuTotal} GPUs on the cluster are busy` : 'no GPU is free')
-  if (!parts.length) return g.head === 0 ? `You are at your ${g.qos} limit. Wait for a job to finish.` : 'No GPU is free. A new GPU job would wait in the queue.'
-  const t = parts.join(', and ')
-  return t.charAt(0).toUpperCase() + t.slice(1) + '.'
-}
-function memNote(r) {
-  const m = r.mem
-  return m.cores > 0 ? `With ${plural(m.cores, 'core')} at the default ${(DEF_MEM_PER_CPU_MB / 1024).toFixed(1)}${NB}GB per core. Ask for more per core if you need it.` : 'No cores can start, so no memory can either.'
+/** Who is waiting, for the zero-case sentence: "79 GPU jobs are waiting, 38 of them on hold by their owners." */
+function waitLine(v, kind, noun) {
+  const q = queueRows(v, kind), n = q.waiting + q.held
+  if (!n) return ''
+  return `${plural(n, `${noun} job`)} ${n === 1 ? 'is' : 'are'} waiting${q.held ? `, ${q.held} of them on hold by their owners` : ''}.`
 }
 
-function hbar(label, scale, used, can, blk, near) {
+/** Facts for a block: [{ label, value, bind, sub }]. The smaller of free / limit is `bind` (foreground), the other is muted. */
+const nodeNames = (names) => (names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(', '))
+function cpuFacts(c) {
+  const one = c.node ? c.node.best : c.free
+  const m = lo(one, c.head, c.grp)
+  const f = [c.node
+    ? { label: `Free on one node${c.node.names.length ? ` (${nodeNames(c.node.names)})` : ''}`, value: one, bind: one === m }
+    : { label: 'Free on the cluster', value: c.free, bind: c.free === m }]
+  f.push(c.head === null ? { label: `Your ${c.qos} limit`, value: 'none', bind: false } : { label: `Left on your limit (${[c.qos, upTo(c.max_s)].filter(Boolean).join(', ')})`, value: c.head, bind: c.head === m })
+  if (c.grp !== null && (c.head === null || c.grp < c.head)) f.push({ label: `Left on the ${c.qos} group cap, shared`, value: c.grp, bind: c.grp === m })
+  return f
+}
+/** Muted line under the CPU facts: the rest of the free cores, which only a job spread over several nodes can use. */
+function cpuSpread(c) {
+  if (!c.node) return ''
+  const out = []
+  if (c.node.idleTotal > c.node.best) out.push(`${plural(c.node.idleTotal, 'core')} ${c.node.idleTotal === 1 ? 'is' : 'are'} free across ${plural(c.node.withIdle, 'node')}, but only a job that spans nodes (MPI) can use more than ${c.node.best} of them.`)
+  const mb = c.node.memBound.filter((r) => r.idle - r.usable >= 1)
+  if (mb.length) out.push(`${mb.slice(0, 2).map((r) => r.name).join(' and ')} ${mb.length === 1 ? 'has' : 'have'} free cores but little free memory, so they are not counted.`)
+  return out.join(' ')
+}
+function gpuFacts(g) {
+  const m = lo(g.free, g.head)
+  const f = [g.head === null ? { label: `Your ${g.qos} limit`, value: 'none', bind: false } : { label: `Left on your limit (${[g.qos, upTo(g.max_s)].filter(Boolean).join(', ')})`, value: g.head, bind: g.head === m },
+    { label: 'Free on the cluster', value: g.free, bind: g.free === m }]
+  for (const t of g.types) f.push({ label: t.label, value: t.free, bind: false, sub: true, zero: t.free === 0 })
+  return f
+}
+function zeroCpu(c, v) {
+  if (c.can > 0) return ''
+  if (c.jobsHead === 0) return `You already run ${c.running} ${c.qos} ${c.running === 1 ? 'job' : 'jobs'}, the most your limit allows at once. A new job waits until one finishes.`
+  if (c.head === 0) return `Your ${c.qos} limit of ${plural(c.cap ?? 0, 'core')} is fully in use. A new job waits until one of yours finishes.`
+  if (c.grp === 0) return `The ${c.qos} group cap is fully used by all users together. A new job waits for others to finish.`
+  if (c.free > 0 && c.node && c.node.best === 0) return 'Free cores exist, but only on nodes with no free memory. A new job would wait in the queue.'
+  const total = v.parts?.find((p) => p.name === 'all')?.cpuTotal ?? v.cluster?.cpuTotal ?? 0
+  return [`All ${total ? total + NB : ''}cores are busy.`, waitLine(v, 'cpu', 'CPU'), 'A new job would queue behind them.'].filter(Boolean).join(' ')
+}
+function zeroGpu(g, v) {
+  if (g.can > 0) return ''
+  if (g.jobsHead === 0) return 'You are at your running-job limit. A new job waits until one finishes.'
+  if (g.head === 0) return `Your ${g.qos} limit of ${plural(g.cap ?? 0, 'GPU')} is fully in use. A new GPU job waits until one of yours finishes.`
+  const total = v.cluster?.gpuTotal ?? 0
+  return [`All ${total ? total + NB : ''}GPUs are busy.`, waitLine(v, 'gpu', 'GPU'), 'A new GPU job would queue behind them.'].filter(Boolean).join(' ')
+}
+function longerLine(list, can, plain) {
+  if (!list.length || (can === 0 && list.every((x) => x.can === 0))) return ''
+  return `Longer jobs: ${list.map((x) => `up to ${span(x.max_s)} gets ${plain(x.can)}`).join(', ')}.`
+}
+
+function hbar(label, scale, used, can) {
   const f = (x) => `${(100 * x / scale).toFixed(2)}%`
-  const txt = `${label}: ${used} in use, ${can} can start now, ${blk} allowed but blocked, out of ${scale}`
-  return `<div class="hbar" role="img" aria-label="${esc(txt)}" style="--u:${f(used)};--c:${f(can)};--b:${f(blk)}"><i class="s used ${near ? 'near' : ''}"></i><i class="s can"></i><i class="s blk"></i></div>`
+  const txt = `${label}: ${used} in use, ${can} can start now, out of ${scale}`
+  return `<div class="hbar" role="img" aria-label="${esc(txt)}" style="--u:${f(used)};--c:${f(can)}"><i class="s used"></i><i class="s can"></i></div>`
 }
-function hrow(k, label, big, unit, bar, note, nearNote) {
-  return `<div class="hrow" data-k="h-${k}"><div class="hrow-h"><h3 class="lbl">${esc(label)}</h3><span class="big" data-t>${esc(big)}<small>${esc(unit)}</small></span></div>${bar}<p class="note ${nearNote ? 'near' : ''}" data-t>${esc(note)}</p></div>`
+/** Nothing in use and nothing to start: an empty track says nothing, so the sentence above carries it. */
+const bar0 = (m, label) => (m.can === 0 && m.used === 0 ? '' : hbar(label, m.scale, m.used, m.can))
+function factsHtml(list) {
+  return `<dl class="facts">${list.map((f) => `<div class="f ${f.bind ? 'bind' : ''} ${f.sub ? 'sub' : ''} ${f.zero ? 'zero' : ''}"><dt>${esc(f.label)}</dt><dd class="num" data-t>${esc(f.value)}</dd></div>`).join('')}</dl>`
+}
+function hrow(k, label, big, unit, bar, facts, zero, extra, data) {
+  const attrs = Object.entries(data ?? {}).map(([a, b]) => ` data-${a}="${esc(b)}"`).join('')
+  return `<div class="hrow" data-k="h-${k}"${attrs}><div class="hrow-h"><h3 class="lbl">${esc(label)}</h3><span class="big" data-t>${esc(big)}<small>${esc(unit)}</small></span></div>${zero ? `<p class="why" data-t>${esc(zero)}</p>` : ''}${bar}${facts}${extra ? `<p class="note" data-t>${esc(extra)}</p>` : ''}</div>`
 }
 
 function canStart(v) {
+  const head = '<h2>Biggest job you could start right now</h2>'
   const r = headroom(v)
-  const head = '<h2>Can start now</h2>'
-  if (!r) return `<section data-k="can">${head}<p class="empty">Your limits load on the first poll. This takes a few seconds.</p></section>`
-  const nearCpu = r.cpu.best && r.cpu.best.head === 0 || r.cpu.used / r.cpu.scale >= NEAR
-  const nearGpu = r.gpu.best && r.gpu.best.head === 0 || r.gpu.used / r.gpu.scale >= NEAR
-  const mem = r.mem.can ? (r.mem.can / 1024) : 0
-  const memBig = mem >= 1000 ? (mem / 1024).toFixed(1) : String(Math.round(mem))
-  const memUnit = mem >= 1000 ? 'TB' : 'GB'
-  return `<section data-k="can">${head}
-${hrow('cpu', 'CPU', String(r.cpu.can), r.cpu.can === 1 ? 'core' : 'cores', hbar('CPU cores', r.cpu.scale, r.cpu.used, r.cpu.can, r.cpu.blk, nearCpu), cpuNote(r), nearCpu && r.cpu.can === 0)}
-${hrow('gpu', 'GPU', String(r.gpu.can), r.gpu.can === 1 ? 'GPU' : 'GPUs', hbar('GPUs', r.gpu.scale, r.gpu.used, r.gpu.can, r.gpu.blk, nearGpu), gpuNote(r, v), nearGpu && r.gpu.can === 0)}
-${hrow('mem', 'Memory', memBig, memUnit, hbar('Memory', r.mem.scale, r.mem.used, r.mem.can, r.mem.blk, false), memNote(r), false)}
-<p class="note key" aria-hidden="true"><span><i class="k-used"></i>In use</span><span><i class="k-can"></i>Can start now</span><span><i class="k-blk"></i>Blocked</span></p></section>`
+  if (!r || (!r.cpu && !r.gpu)) return `<section data-k="can">${head}<p class="empty">Your limits load on the first poll. This takes a few seconds.</p></section>`
+  const intro = '<p class="note">Each number is the smaller of what the cluster has free and what your limit still allows.</p>'
+  const out = []
+  if (r.cpu) {
+    const c = r.cpu
+    out.push(hrow('cpu', c.node ? 'CPU, on one node' : 'CPU', String(c.can), c.can === 1 ? 'core' : 'cores', bar0(c, 'CPU cores'), factsHtml(cpuFacts(c)), zeroCpu(c, v),
+      [cpuSpread(c), longerLine(c.longer, c.can, (n) => plural(n, 'core'))].filter(Boolean).join(' '), { can: c.can, free: c.node ? c.node.best : c.free, left: c.head ?? '', qos: c.qos }))
+  }
+  if (r.gpu) {
+    const g = r.gpu
+    out.push(hrow('gpu', 'GPU', String(g.can), g.can === 1 ? 'GPU' : 'GPUs', bar0(g, 'GPUs'), factsHtml(gpuFacts(g)), zeroGpu(g, v),
+      longerLine(g.longer, g.can, (n) => plural(n, 'GPU')), { can: g.can, free: g.free, left: g.head ?? '', qos: g.qos }))
+  }
+  const mem = r.mem.can / 1024
+  const memBig = mem >= 1000 ? (mem / 1024).toFixed(1) : String(Math.round(mem)), memUnit = mem >= 1000 ? 'TB' : 'GB'
+  const mn = r.mem.node
+  const memFacts = [{ label: mn ? 'Cores on one node' : 'Cores you could start', value: r.mem.cores, bind: false }, { label: 'Default memory per core', value: `${(DEF_MEM_PER_CPU_MB / 1024).toFixed(1)}${NB}GB`, bind: false }]
+  if (mn?.maxMem) memFacts.push({ label: `Most free memory on one node (${nodeNames(mn.maxMemNames)})`, value: gb(mn.maxMem), bind: false })
+  out.push(hrow('mem', 'Memory, estimated', memBig, memUnit, '', factsHtml(memFacts), '',
+    `Adroit has no per-user memory limit, so this is cores times the default per core. Ask for more per core in your job script if you need it.`))
+  return `<section data-k="can">${head}${intro}${out.join('\n')}</section>`
 }
 
 // ------------------------------------------------------------------ my jobs
@@ -208,8 +268,8 @@ export function waiting(j, blocked) {
 function startHint(v) {
   const r = headroom(v)
   if (!r) return 'Nothing is queued.'
-  if (r.gpu.can > 0) return `A 1-GPU job would start now on ${r.gpu.best.qos}.`
-  if (r.cpu.can > 0) return `A job with up to ${plural(r.cpu.can, 'core')} would start now on ${r.cpu.best.qos}.`
+  if (r.gpu?.can > 0) return `A 1-GPU job would start now on ${r.gpu.qos}.`
+  if (r.cpu?.can > 0) return `A job with up to ${plural(r.cpu.can, 'core')} would start now on ${r.cpu.qos}.`
   return 'The cluster is full, so a new job would wait in the queue.'
 }
 
@@ -241,6 +301,91 @@ function myJobs(v, ui, now) {
   const jobs = [...v.jobs].sort((a, b) => order(a) - order(b))
   const body = jobs.length ? `<div class="jobs">${jobs.map((j) => jobRow(j, v, now)).join('')}</div>` : `<p class="empty">No jobs. ${esc(startHint(v))}</p>`
   return `<section data-k="jobs"><h2>My jobs</h2>${body}${ui.web && v.recent?.length ? `<h2 class="gq">Finished in the last 24 hours</h2>${recentRows(v)}` : ''}</section>`
+}
+
+// ------------------------------------------------------------------ queue (everyone)
+const WHY_TEXT = { priority: 'Behind jobs with higher priority', nodes: 'Waiting for free nodes', limit: 'At a user or group limit', dependency: 'Waiting for another job to finish', other: 'Other reasons', held: 'On hold by their owners' }
+const RES_LABEL = { GPU: 'GPU, any type' }
+const needWord = (m) => (m.kind === 'gpu' ? 'a GPU' : 'CPU cores')
+const when = (ms, now) => { const s = (ms - now) / 1000; return s <= 90 ? 'any moment' : `in ${dur(s)}` }
+
+/** What a user asks for, for the "who is waiting" list: "14 jobs, 4 GPUs each, 30 min". */
+export function askText(u) {
+  const what = u.gpus ? `${u.gpus}${NB}${u.res && u.res !== 'GPU' ? u.res.replace(/^MIG .*/, 'MIG') + (u.gpus > 1 ? ' GPUs' : ' GPU') : u.gpus > 1 ? 'GPUs' : 'GPU'} each` : `${plural(u.cpus, 'core')} each`
+  return `${plural(u.jobs, 'job')}, ${what}, ${u.limit_s ? span(u.limit_s) : 'no time limit'}`
+}
+
+function whereYouAre(v, now) {
+  const Q = v.queue
+  const pend = v.jobs.filter((j) => j.state === 'PENDING')
+  const place = new Map((Q.mine ?? []).map((m) => [m.id, m]))
+  if (!pend.length) {
+    const g = Q.ahead?.gpu ?? 0, c = Q.ahead?.cpu ?? 0
+    const fs = v.limits?.fairshare ? ' Where it lands depends on its time limit and your fairshare.' : ''
+    return `<p class="note">${esc(`If you submit a 1-GPU job now, up to ${plural(g, 'job')} would be ahead of it in line.${fs}${c ? '' : ' Nothing is waiting for CPU cores, so a CPU job starts as soon as cores are free.'}`)}</p>`
+  }
+  const rows = pend.map((j) => {
+    const m = place.get(j.id)
+    if (!m || m.pos === null) return ''
+    const est = j.estAt ? `Slurm estimates a start ${when(j.estAt, now)}.` : 'Slurm has no start estimate yet.'
+    return `<div class="who" data-k="pos-${esc(j.id)}"><span class="job-n" translate="no">${esc(j.name || '(unnamed)')}</span><span class="num" data-t>${m.pos} of ${m.of}</span><span class="note span2" data-t>${esc(`Waiting for ${needWord(m)}, ordered by priority. ${est}`)}</span></div>`
+  }).filter(Boolean)
+  const out = pend.filter((j) => { const m = place.get(j.id); return m && m.pos === null }).length
+  return `${rows.join('')}${out ? `<p class="note">${esc(`${plural(out, 'job')} of yours ${out === 1 ? 'is' : 'are'} not in line: on hold, on a dependency or at your limit.`)}</p>` : ''}`
+}
+
+function queueSection(v, ui, now) {
+  const Q = v.queue
+  if (!Q) return `<section data-k="queue"><h2>Queue</h2><p class="empty">The queue loads on the first poll.</p></section>`
+  const num = (n, held) => `<span class="num ${held ? 'mut' : ''} ${!n ? 'zero' : ''}" data-t>${n}</span>`
+  const totals = `<div class="qt"><div class="qt-r qt-h"><span></span><span>Running</span><span>Waiting</span><span>On hold</span></div>
+${Q.rows.map((r) => `<div class="qt-r" data-k="qt-${esc(r.key)}"><span translate="no">${esc(RES_LABEL[r.key] ?? r.key)}</span>${num(r.running)}${num(r.waiting)}${num(r.held, true)}</div>`).join('')}
+<div class="qt-r qt-all"><span>All jobs</span>${num(Q.running)}${num(Q.waiting)}${num(Q.held, true)}</div></div>`
+  const why = WHY_ORDER_UI.filter((k) => Q.why[k]).map((k) => `<div class="who why-r ${k === 'held' ? 'mut' : ''}"><span>${WHY_TEXT[k]}</span><span class="num" data-t>${Q.why[k]}</span></div>`).join('')
+  const nUsers = ui.web ? 8 : 5
+  const users = (Q.users ?? []).slice(0, nUsers).map((u) => `<div class="who" data-k="u-${esc(u.u)}"><span class="job-n" translate="no">${esc(u.u)}${u.u === v.user ? ' (you)' : ''}</span><span class="note num" data-t>${esc(askText(u))}</span>${u.held ? `<span class="note span2 mut">${plural(u.held, 'more job')} on hold</span>` : ''}</div>`).join('')
+  return `<section data-k="queue"><h2>Queue</h2><p class="note">Every user’s jobs on Adroit right now. Jobs on hold wait for their owners, not for the cluster.</p>
+${totals}
+<h3 class="sub">Where you are</h3>${whereYouAre(v, now)}
+<h3 class="sub">Why jobs wait</h3><div class="qwhy">${why}</div>
+<h3 class="sub">Who is waiting</h3><div class="qwho">${users || '<p class="note">Nobody is waiting.</p>'}</div></section>`
+}
+const WHY_ORDER_UI = ['priority', 'nodes', 'limit', 'dependency', 'other', 'held']
+
+// ------------------------------------------------------------------ where the cores are
+/** Partitions you can use, one line each, from live scontrol/sinfo data (limits.partitions + the cluster poll). */
+function partLine(p, live, v) {
+  const free = live ? live.cpuIdle : null
+  const sizes = `${nf.format(p.cpus)}${NB}cores${free !== null ? ` (${nf.format(free)}${NB}free)` : ''}${p.gpus ? `, ${plural(p.gpus, 'GPU')}${live ? ` (${live.gpuTotal - live.gpuUsed}${NB}free)` : ''}` : ''}`
+  const days = p.maxtime_s ? `Jobs can run up to ${span(Math.floor(p.maxtime_s / 3600) * 3600)}.` : ''
+  let what
+  if (!p.mine) {
+    const c = p.caps ? ` (${[p.caps.cpu_pu ? `${plural(p.caps.cpu_pu, 'core')} per user` : '', p.caps.jobs_pu ? `${p.caps.jobs_pu} running jobs` : ''].filter(Boolean).join(', ')})` : ''
+    what = `Its QOS ${p.qos}${c} is not one of yours. Slurm accepts jobs from any account, but it looks meant for courses (not confirmed). Not counted in your numbers. ${days}`
+  } else if (p.gpus) what = `Only for jobs that ask for a GPU (--gres=gpu). A CPU-only job sent here is moved to all. ${days}`
+  else what = `${p.default ? 'Default partition, for CPU jobs.' : 'For CPU jobs.'} ${days}`
+  return `<div class="part" data-k="part-${esc(p.name)}"><span class="job-n" translate="no">${esc(p.name)}</span><span class="note num" data-t>${esc(sizes)}</span><span class="note span2" data-t>${esc(what.trim())}</span></div>`
+}
+
+function coresSection(v, ui) {
+  const P = v.limits?.partitions ?? []
+  const live = (n) => v.parts?.find((x) => x.name === n)
+  const all = live('all')
+  if (!P.length && !all) return ''
+  const sorted = [...P].sort((a, b) => Number(b.mine && b.default) - Number(a.mine && a.default) || Number(b.mine) - Number(a.mine))
+  const users = v.queue?.cpu_users ?? []
+  const n = ui.web ? 8 : 5
+  const shown = users.slice(0, n)
+  const me = users.find((u) => u.u === v.user)
+  if (me && !shown.includes(me)) shown.push(me)
+  const nodes = nodesOfAll(v).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+  const best = Math.max(0, ...nodes.map((x) => x.usable))
+  const summary = all ? `${nf.format(all.cpuAlloc)} of ${nf.format(all.cpuTotal)} cores in use${v.queue?.all_users ? ` by ${plural(v.queue.all_users, 'user')}` : ''}, ${nf.format(all.cpuIdle)} free.` : ''
+  return `<section data-k="cores"><h2>Where the cores are</h2><p class="note">Your CPU numbers come from partition all. Free cores are counted per node, because one job on one node cannot use cores from another.</p>
+<h3 class="sub">Partitions you can use</h3><div class="parts">${sorted.map((p) => partLine(p, live(p.name), v)).join('')}</div>
+${all ? `<h3 class="sub">Partition all now</h3><p data-t>${esc(summary)}</p>
+<div class="qwho plain">${shown.map((u) => `<div class="who ${u.u === v.user ? 'me' : ''}" data-k="cu-${esc(u.u)}"><span class="job-n" translate="no">${esc(u.u)}${u.u === v.user ? ' (you)' : ''}</span><span class="note num" data-t>${plural(u.cores, 'core')}, ${plural(u.jobs, 'job')}</span></div>`).join('')}</div>` : ''}
+${nodes.length ? `<h3 class="sub">Free cores per node</h3><div class="nfree">${nodes.map((x) => `<div class="who ${x.usable === best && best > 0 ? 'bestn' : ''}" data-k="nf-${esc(x.name)}"><span translate="no">${esc(x.name)}</span><span class="num" data-t>${x.idle} of ${x.total}${x.idle > x.usable ? `, ${x.usable ? 'memory limits it to ' + x.usable : 'no free memory'}` : ''}</span></div>`).join('')}</div>` : ''}</section>`
 }
 
 // ------------------------------------------------------------------ by time limit
@@ -283,7 +428,7 @@ function byLimit(v) {
   const cpuQ = L.qos.filter((q) => !q.gpu && (q.band || q.caps.cpu_pu != null)).sort((a, b) => bandMax(a) - bandMax(b) || b.prio - a.prio)
   const gpuQ = L.qos.filter((q) => q.gpu).sort((a, b) => bandMax(a) - bandMax(b) || b.prio - a.prio)
   const fs = L.fairshare
-  return `<section data-k="qos"><h2>By time limit</h2><p class="note">The scheduler picks the QOS from the time limit you ask for. Rows show what you have used against each limit.</p>
+  return `<section data-k="qos"><h2>By time limit</h2><p class="note">The scheduler picks the QOS from the time limit you ask for. The time ranges are observed from jobs in the queue, not a published rule. Rows show what you have used against each limit.</p>
 <div class="qlist">${cpuQ.map(qosRow).join('')}</div>${gpuQ.length ? `<div class="qlist gq">${gpuQ.map(qosRow).join('')}</div>` : ''}
 ${fs ? `<p class="note">Fairshare ${fs.value.toFixed(2)} for account ${esc(fs.account)}. Higher means your waiting jobs start sooner.</p>` : ''}</section>`
 }
@@ -347,12 +492,12 @@ export function render(v, h, ui, now = Date.now()) {
   if (!v) return `<div class="boot">Connecting…</div>`
   const hasData = !!(v.limits || v.cluster || v.jobs.length)
   const stale = v.conn !== 'live' && v.conn !== 'connecting'
-  const sections = hasData || v.conn === 'live' ? { can: canStart(v), jobs: myJobs(v, ui, now), qos: byLimit(v), cluster: cluster(v, h, ui) } : null
+  const sections = hasData || v.conn === 'live' ? { can: canStart(v), jobs: myJobs(v, ui, now), queue: queueSection(v, ui, now), cores: coresSection(v, ui), qos: byLimit(v), cluster: cluster(v, h, ui) } : null
   const wrap = (html) => `<div class="wrap ${stale ? 'stale' : ''}" data-k="wrap">${html}</div>`
   const body = sections
     ? ui.web
-      ? `<div class="cols"><div class="col">${sections.can}${sections.jobs}</div><div class="col">${sections.qos}${sections.cluster}</div></div>`
-      : `${sections.can}${sections.jobs}${sections.qos}${sections.cluster}`
+      ? `<div class="cols"><div class="col">${sections.can}${sections.jobs}</div><div class="col">${sections.queue}${sections.cores}${sections.qos}${sections.cluster}</div></div>`
+      : `${sections.can}${sections.jobs}${sections.queue}${sections.cores}${sections.qos}${sections.cluster}`
     : ''
   return `${header(v, ui, now)}${settings(v, ui)}${notice(v)}${body ? wrap(body) : ''}${footer(v, ui)}`
 }

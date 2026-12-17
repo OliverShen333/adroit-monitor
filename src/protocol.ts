@@ -17,6 +17,8 @@ export interface JobView {
   cpus: number
   mem: string
   flash: boolean
+  /** Slurm's estimated start (epoch ms, from squeue --start), null when unknown. */
+  estAt: number | null
 }
 export interface GpuView { label: string; free: number; used: number; total: number; queue: number; flash: boolean }
 export interface PartView {
@@ -47,6 +49,21 @@ export interface HistoryData {
   types: Record<string, (number | null)[]>
 }
 
+/** The whole queue, summarised by the server (fast.queue). */
+export interface QueueView {
+  rows: { key: string; kind: 'cpu' | 'gpu'; running: number; waiting: number; held: number }[]
+  why: Record<'priority' | 'nodes' | 'limit' | 'dependency' | 'other' | 'held', number>
+  users: { u: string; jobs: number; held: number; gpus: number; cpus: number; limit_s: number; res: string }[]
+  /** Jobs that could start before a new job: waiting only for priority or free nodes. */
+  ahead: { cpu: number; gpu: number }
+  /** Distinct users with a running job in partition all. */
+  all_users: number
+  /** Running cores per user in partition all, top 8 (plus me when lower). */
+  cpu_users: { u: string; cores: number; jobs: number }[]
+  mine: { id: string; kind: 'cpu' | 'gpu'; res: string; why: string; pos: number | null; of: number | null }[]
+  running: number; waiting: number; held: number
+}
+
 /** One QOS I may use: per-user caps vs my usage, plus group usage (from the server's `limits` section). */
 export interface QosView {
   name: string; prio: number; gpu: boolean; deny: boolean
@@ -64,7 +81,7 @@ export interface CanView {
 export interface BlockedView { id: string; name: string; qos: string; kind: 'own' | 'group' | 'cluster' | 'held'; why: string; reason: string }
 export interface LimitsView {
   account: string; qos: QosView[]; can: CanView[]; blocked: BlockedView[]; at: number
-  partitions: { name: string; maxtime: string; qos: string; nodes: number; cpus: number; default: boolean }[]
+  partitions: { name: string; maxtime: string; maxtime_s: number; qos: string; nodes: number; cpus: number; gpus: number; default: boolean; state: string; allow_accounts: string; mine: boolean; caps: { cpu_pu: number | null; jobs_pu: number | null } | null }[]
   fairshare: { value: number; account: string } | null
 }
 
@@ -83,6 +100,8 @@ export interface ViewState {
   cluster: ClusterView | null
   /** My limits vs usage, what I can start now (null until the server has polled limits). */
   limits: LimitsView | null
+  /** Everyone's queue (null until the first cluster poll). */
+  queue: QueueView | null
   /** CPUs / GPUs held by my running jobs. */
   myCpus: number
   myGpus: number
