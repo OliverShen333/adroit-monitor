@@ -52,8 +52,9 @@ function memBar(a) {
   const rb = a.ram_by, ag = sum(Object.values(rb)), other = Math.max(0, anon - ag), ws = a.cg.ws ?? anon + file
   const parts = [['needs', rb.needs, 'needs you'], ['working', rb.working, 'working'], ['sessions', rb.sessions, 'other sessions'], ['outside', rb.outside, 'outside Orca'], ['other', other, 'everything else (your processes)'], ['cache', Math.max(0, ws - anon), 'file cache in use']]
   const p = (x) => (100 * x) / max
-  const tip = `Your memory limit on adroit5: ${gb(ws)} of ${gb(max)} in use (${Math.round(p(ws))} %; working set = current minus inactive file cache).\nAgents ${gb(ag)} of it: ${parts.slice(0, 4).map(([, v, t]) => `${t} ${gb(v)}`).join(', ')}.`
-  return `<div class="mem" title="${esc(tip)}"><div class="mb" role="img" aria-label="${esc(tip.replace(/\n/g, ' '))}">${parts.map(([k, v, t]) => (v > 0 ? `<i class="mu-${k}" style="width:max(${p(v)}%,3px)" title="${esc(`${t}: ${gb(v)}`)}"></i>` : '')).join('')}<u class="m80" title="80 % of your limit: the alert level"></u></div><div class="mt num"><b>${gb(ws)}</b><span>of ${gb(max)}</span></div></div>`
+  const avail = a.host.mem_avail, head = Math.min(Math.max(0, max - ws), avail), nodeBound = avail < max - ws
+  const tip = `Your memory limit on adroit5: ${gb(ws)} of ${gb(max)} in use (${Math.round(p(ws))} %).\nThe bar shows the working set: memory.current (${gb(a.cg.mem_cur ?? ws)}, which includes page cache) minus inactive file cache; process memory (anon) is ${gb(anon)}, hatched is file cache in use.\n${gb(max)} is the per-user ceiling (memory.max of your slice), not a guarantee: adroit5 has ${gb(a.host.mem_total)} shared by everyone logged in, and only ${gb(avail)} is free on the node now.\nReal headroom = the smaller of the two: ${gb(head)}${nodeBound ? ' (the node is the limit)' : ' (your ceiling is the limit)'}.\nAgents ${gb(ag)} of it: ${parts.slice(0, 4).map(([, v, t]) => `${t} ${gb(v)}`).join(', ')}.`
+  return `<div class="mem" title="${esc(tip)}"><div class="mb" role="img" aria-label="${esc(tip.replace(/\n/g, ' '))}">${parts.map(([k, v, t]) => (v > 0 ? `<i class="mu-${k}" style="width:max(${p(v)}%,3px)" title="${esc(`${t}: ${gb(v)}`)}"></i>` : '')).join('')}<u class="m80" title="80 % of your ceiling: the alert level"></u></div><div class="mt num"><b>${gb(ws)}</b><span>ceiling ${gb(max)}, shared node</span><span class="${nodeBound ? 'sm1' : ''}">node free ${gb(avail)}</span><span class="hd">headroom ${gb(head)}</span></div></div>`
 }
 function loginNode(v, now) {
   const a = v.agents
@@ -107,7 +108,7 @@ function botBlock(b, v, ui, now, maxRam) {
     const s = byId[c.id]
     if (s) return show(s) ? row({ ...s, title: c.title || s.title || 'Home' }, v, ui, now, maxRam) : ''
     if (flt || ++others > 3) return ''
-    return `<div class="ag idle off" title="${esc(`${c.title || 'chat'}\nasked: ${c.asked}\nsaid: ${c.said}`)}"><div class="sm">${glyph('idle')}<span class="ti">${esc(c.title || 'chat')}</span><span class="num ag-t">${c.at ? short((now - c.at) / 1000) : ''}</span></div></div>`
+    return `<div class="ag idle off" title="${esc(`${c.title || 'chat'}\nasked: ${c.asked}\nsaid: ${c.said}`)}"><div class="sm">${glyph('idle')}<span class="ti">${esc(c.title || 'chat')}</span><i></i><span class="num ag-t">${c.at ? short((now - c.at) / 1000) : ''}</span></div></div>`
   }).join('')
   const work = b.work.map((w) => `<div class="wk" title="${esc(`${w.title}\n${w.ws} · ${w.agent} · ${w.state}`)}">${glyph(w.state === 'working' ? 'working' : 'done')}<span class="ti">${esc(w.title)}</span><span class="num ag-t">${w.at ? short((now - w.at) / 1000) : ''}</span></div>`).join('')
   const items = b.items.map((i) => `<div class="wk it ${i.status === 'needs_you' ? 'needs' : ''}" title="${esc(`#${i.n} ${i.title} (${i.status.replace('_', ' ')})`)}">${glyph(i.status === 'needs_you' ? 'needs' : 'idle')}<span class="ti">${esc(i.title)}</span></div>`).join('')
@@ -124,7 +125,7 @@ function outsideRows(v, ui, now) {
   if (!a?.outside.length) return ''
   const max = Math.max(1, ...a.outside.map((o) => o.ram))
   const armed = ui.armed?.kind === 'quit' ? ui.armed.pid : null
-  return `<section class="vs" data-k="outside"><div class="vt"><h2>Outside Orca</h2><span class="vn num" title="Agent CLIs of yours that no Orca session owns">${gb(sum(a.outside.map((o) => o.ram)))}</span></div>${a.outside.map((o) => `<div class="ag out" data-k="out-${o.pid}"><div class="sm" title="${esc(`${o.cmd}\npid ${o.pid}, ${plural(o.procs, 'process', 'processes')}, CPU ${o.cpu.toFixed(2)} cores`)}" style="--r:${Math.round((100 * o.ram) / max)}%"><i class="gly g-done" aria-hidden="true"></i><span class="ti" translate="no">${esc(o.name)}</span><span class="num ag-t">${short(o.age)}</span><span class="num ag-r">${gb(o.ram)}</span>${spark(o.spark)}<button class="btn sm ${armed === o.pid ? 'hot' : ''}" data-act="quit" data-pid="${o.pid}" title="Send SIGTERM; it can save and exit. Press twice.">Quit</button></div></div>`).join('')}</section>`
+  return `<section class="vs" data-k="outside"><div class="vt"><h2>Outside Orca</h2><span class="vn num" title="Agent CLIs of yours that no Orca session owns">${gb(sum(a.outside.map((o) => o.ram)))}</span></div>${a.outside.map((o) => `<div class="ag out" data-k="out-${o.pid}"><div class="sm" title="${esc(`${o.cmd}\npid ${o.pid}, ${plural(o.procs, 'process', 'processes')}, CPU ${o.cpu.toFixed(2)} cores`)}" style="--r:${Math.round((100 * o.ram) / max)}%"><i class="gly g-done" aria-hidden="true"></i><span class="ti" translate="no">${esc(o.label || o.name)}${o.note ? `<small>${esc(o.note)}</small>` : ''}</span><i></i><span class="num ag-t">${short(o.age)}</span><span class="num ag-r">${gb(o.ram)}</span>${spark(o.spark)}<button class="btn sm ${armed === o.pid ? 'hot' : ''}" data-act="quit" data-pid="${o.pid}" title="Send SIGTERM to it and what it started; it can save and exit. Press twice.">Quit</button></div></div>`).join('')}</section>`
 }
 
 // ------------------------------------------------------------------ banner for the second press
@@ -134,7 +135,7 @@ function banner(ui, now) {
   const left = Math.max(0, Math.round((ar.at + ar.ttl * 1000 - now) / 1000))
   if (ar.kind === 'quit') {
     const w = ar.will_quit
-    return `<div class="bn hot" role="alertdialog" data-k="bn"><span>Quit <b translate="no">${esc(w.name)}</b> (pid ${w.pid}, ${short(w.age)}, ${gb(w.ram)})? It gets SIGTERM and can save.</span><button class="btn sm hot" data-act="confirm" ${left ? '' : 'disabled'}>Press again to quit</button><button class="btn sm" data-act="cancel">Cancel</button></div>`
+    return `<div class="bn hot" role="alertdialog" data-k="bn"><span>Quit <b translate="no">${esc(w.name)}</b>${w.note ? ` (${esc(w.note)})` : ''} (pid ${w.pid}, ${short(w.age)}, ${gb(w.ram)})? It and what it started get SIGTERM and can save.</span><button class="btn sm hot" data-act="confirm" ${left ? '' : 'disabled'}>Press again to quit</button><button class="btn sm" data-act="cancel">Cancel</button></div>`
   }
   return `<div class="bn hot" role="alertdialog" data-k="bn"><span>Close ${plural(ar.will_close.length, 'session')}: ${ar.will_close.map((r) => esc(r.title || r.ws)).join(', ')}${ar.refused?.length ? `. Not closable: ${ar.refused.length}` : ''}</span><button class="btn sm hot" data-act="confirm" ${left ? '' : 'disabled'}>Press again to close</button><button class="btn sm" data-act="cancel">Cancel</button></div>`
 }

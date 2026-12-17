@@ -31,6 +31,8 @@ test('Agents view: login node block with 16 core cells, a memory bar coloured by
   assert.equal((h.match(/class="cu-free"/g) ?? []).length, 16, 'one cell per core of the cgroup cap')
   assert.ok(/class="cu-working"/.test(h) && /class="mu-needs"/.test(h) && /class="mu-outside"/.test(h) && h.includes('class="m80"'))
   assert.ok(h.includes('Your memory limit on adroit5: 10') && h.includes('of 100') && h.includes('needs you 100'))
+  assert.ok(h.includes('ceiling 100\u00a0GB, shared node') && h.includes('node free 300\u00a0GB') && h.includes('headroom 90\u00a0GB'), 'the 100 GB is labelled a shared ceiling, next to what the node has free and the smaller of the two')
+  assert.ok(h.includes('memory.current (10\u00a0GB, which includes page cache) minus inactive file cache') && h.includes('not a guarantee'), 'the tooltip says which memory number the bar shows')
   assert.ok(h.includes('Your cores on adroit5: 1.70 of 16 in use'))
   assert.ok(!/<p[ >]/.test(h), 'no paragraphs')
 })
@@ -65,6 +67,16 @@ test('Agents view: outside Orca rows with a Quit button; closing is only offered
   assert.ok(h.includes('<h2>Outside Orca</h2>') && /data-act="quit" data-pid="4242"/.test(h) && h.includes('28d'))
   assert.ok(/data-act="close" data-id="term"/.test(h) && !/data-act="close" data-id="p-done"/.test(h) && h.includes('data-act="close-idle" data-ids="term"'))
   assert.ok(h.includes('Orca\'s CLI has no command to close a chat'))
+})
+
+test('Agents view: the Codex daemon row says what it is and Quit says it ends what it started; every row has the same time and RAM cells', () => {
+  const a = agents(SESS); (a.outside[0] as any).label = 'Codex app-server daemon'; (a.outside[0] as any).note = 'restarts when Codex is used'
+  const h = html(a)
+  assert.ok(h.includes('Codex app-server daemon<small>restarts when Codex is used</small>') && h.includes('Send SIGTERM to it and what it started'))
+  const q = html(a, ui({ armed: { kind: 'quit', pid: 4242, nonce: 'n', will_quit: { pid: 4242, name: 'Codex app-server daemon', note: 'restarts when Codex is used', age: 86400, ram: 274 * MB }, ttl: 60, at: NOW } }))
+  assert.ok(q.includes('Codex app-server daemon</b> (restarts when Codex is used)') && q.includes('It and what it started get SIGTERM'))
+  const rows = h.match(/<summary [^>]*>.*?<\/summary>/g) ?? []
+  assert.ok(rows.length > 3 && rows.every((r) => /<span class="num ag-t">[^<]*<\/span><span class="num ag-r">[^<]*<\/span>/.test(r)), 'each session row has an age cell then a RAM cell, in the same order, so the columns line up')
 })
 
 test('Agents view: the banner after the first press names exactly what will close; the second press button is separate', () => {

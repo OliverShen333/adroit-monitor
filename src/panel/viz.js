@@ -154,34 +154,37 @@ function jobsGantt(v, now) {
 const QLABEL = { CPU: 'CPU cores', GPU: 'any GPU type' }
 const qLabel = (r) => QLABEL[r.key] ?? `${resWord(r.key)} GPUs`
 const plural = (n, one, many = one + 's') => `${n}\u00a0${n === 1 ? one : many}`
-/** Queue: one bar per resource, in cores or GPUs, three parts: running now, waiting (requested by pending jobs; the hatched part of it is blocked by its own limit or a dependency, only the solid part
- *  is ahead of a new job) and free now. Jobs on hold are left out of the length (they are in the tooltip). CPU has its own scale, GPU rows share one. The right number is what is ahead of a new job. */
+/** Queue: one bar per resource, in cores or GPUs. The solid part is the capacity, running (blue) + free (aqua) = the total, closed by a tick labelled with it (448 total).
+ *  Waiting is demand beyond the capacity, drawn after the tick as a hatched amber extension (solid amber = ahead of a new job, hatched = blocked by its own limit or a dependency);
+ *  an extension longer than the capacity is clipped and the rest is a "+N". Jobs on hold and suspended jobs are only in the tooltip. CPU has its own scale, GPU rows share one. */
 function queueBars(v, freeCores) {
   const q = v.queue
   if (!q) return ''
   const empty = (key, kind) => ({ key, kind, unit: kind === 'cpu' ? 'cores' : 'GPUs', ...Object.fromEntries(['run', 'wait', 'limit', 'dep', 'other', 'held', 'susp'].map((k) => [k, { n: 0, u: 0 }])) })
   const byKey = Object.fromEntries(q.rows.map((r) => [r.key, r]))
   const gpu = Object.fromEntries(v.gpus.map((g) => [g.label, g]))
-  // CPU, then every GPU type the cluster has (even with an empty queue), then jobs that ask for any GPU type
   const list = [byKey.CPU ?? empty('CPU', 'cpu'), ...v.gpus.map((g) => byKey[g.label] ?? empty(g.label, 'gpu')), ...(byKey.GPU ? [byKey.GPU] : [])]
   const all = list.map((r) => {
-    const wait = r.wait.u + r.limit.u + r.dep.u + r.other.u, free = r.kind === 'cpu' ? freeCores : r.key === 'GPU' ? 0 : gpu[r.key]?.free ?? 0
-    const run = r.kind === 'gpu' && gpu[r.key] ? gpu[r.key].used : r.run.u     // GPUs in use come from the node data so that running + free = the type's total
-    return { r, run, wait, free, ahead: r.wait.u, total: run + wait + free }
-  }).filter((x) => x.total > 0 || x.r.held.u > 0)
-  const maxBy = { cpu: Math.max(1, ...all.filter((x) => x.r.kind === 'cpu').map((x) => x.total)), gpu: Math.max(1, ...all.filter((x) => x.r.kind === 'gpu').map((x) => x.total)) }   // cores and GPUs never share a scale
+    const wait = r.wait.u + r.limit.u + r.dep.u + r.other.u
+    const cap = r.cap ?? (r.key === 'GPU' ? null : r.kind === 'cpu' ? { run: r.run.u, free: freeCores, total: r.run.u + freeCores } : gpu[r.key] ? { run: gpu[r.key].used, free: gpu[r.key].free, total: gpu[r.key].total } : { run: r.run.u, free: 0, total: r.run.u })
+    const total = cap?.total ?? 0, ext = Math.min(wait, total || wait)
+    return { r, cap, wait, total, ext, ahead: r.wait.u, span: total + ext }
+  }).filter((x) => x.span > 0 || x.r.held.u > 0)
+  const maxBy = { cpu: Math.max(1, ...all.filter((x) => x.r.kind === 'cpu').map((x) => x.span)), gpu: Math.max(1, ...all.filter((x) => x.r.kind === 'gpu').map((x) => x.span)) }   // cores and GPUs never share a scale
   const anyGpu = all.find((x) => x.r.key === 'GPU')
   const mineBy = {}
   for (const m of q.mine ?? []) mineBy[m.kind === 'cpu' ? 'CPU' : m.res] = m
-  const seg = (cls, u, max, label, style = '') => (u > 0 ? `<i class="${cls}" style="flex:${u};${style}" title="${esc(label)}">${(100 * u) / max >= 7 ? `<em class="num">${u}</em>` : ''}</i>` : '')
+  const seg = (cls, u, scale, label, style = '') => (u > 0 ? `<i class="${cls}" style="flex:${u};${style}" title="${esc(label)}">${(100 * u) / scale >= 7 ? `<em class="num">${u}</em>` : ''}</i>` : '')
   return `<div class="qs">${all.map((x) => {
-    const { r } = x, max = maxBy[r.kind], u = r.unit, n = (g) => plural(g.n, 'job')
+    const { r, cap } = x, scale = maxBy[r.kind], u = r.unit, n = (g) => plural(g.n, 'job')
     const ahead = x.ahead + (r.kind === 'gpu' && r.key !== 'GPU' && anyGpu ? anyGpu.ahead : 0), m = mineBy[r.key]
-    const blocked = r.limit.u + r.dep.u + r.other.u
-    const tip = `${qLabel(r)}\n${x.run} ${u} running in ${n(r.run)}${r.susp.n ? ` (${r.susp.u} of them in ${plural(r.susp.n, 'suspended job')})` : ''}\n${x.wait} ${u} waiting in ${plural(r.wait.n + r.limit.n + r.dep.n + r.other.n, 'job')}: ${x.ahead} ahead of a new job (${n(r.wait)})${r.kind === 'gpu' && r.key !== 'GPU' && anyGpu && anyGpu.ahead ? `, plus ${anyGpu.ahead} ${u} asking for any GPU type` : ''}; ${blocked} blocked: ${r.limit.u} by their own limit (${n(r.limit)}), ${r.dep.u} by a dependency (${n(r.dep)})${r.other.u ? `, ${r.other.u} for other reasons (${n(r.other)})` : ''}\n${x.free} ${u} free now\n${r.held.u} ${u} more on hold in ${n(r.held)} (not in the bar)${m ? `\nYour job is ${m.pos ? `#${m.pos} of ${m.of} in line` : 'waiting at a limit'}` : ''}`
+    const blocked = r.limit.u + r.dep.u + r.other.u, clip = x.wait - x.ext
+    const tip = `${qLabel(r)}${cap ? `: ${cap.total} ${u} in all` : ''}\n${cap ? `${cap.run} ${u} running${r.run.n ? ` in ${n(r.run)}` : ''}, ${cap.free} free\n` : ''}${x.wait} ${u} waiting on top of that, in ${plural(r.wait.n + r.limit.n + r.dep.n + r.other.n, 'job')}: ${x.ahead} ahead of a new job (${n(r.wait)})${r.kind === 'gpu' && r.key !== 'GPU' && anyGpu && anyGpu.ahead ? `, plus ${anyGpu.ahead} ${u} asking for any GPU type` : ''}; ${blocked} blocked: ${r.limit.u} by their own limit (${n(r.limit)}), ${r.dep.u} by a dependency (${n(r.dep)})${r.other.u ? `, ${r.other.u} for other reasons (${n(r.other)})` : ''}\n${r.held.u} ${u} more on hold in ${n(r.held)}${r.susp.n ? `\n${r.susp.u} ${u} in ${plural(r.susp.n, 'suspended job')} (not running)` : ''}${m ? `\nYour job is ${m.pos ? `#${m.pos} of ${m.of} in line` : 'waiting at a limit'}` : ''}`
     const pAhead = x.wait ? Math.round((100 * x.ahead) / x.wait) : 100
-    return `<div class="qr" title="${esc(tip)}"><span class="ql" translate="no">${esc(qLabel(r))}</span><div class="qb" style="width:${(100 * x.total) / max}%">${seg('q-run', x.run, max, `${x.run} ${u} running`)}${seg('q-wait', x.wait, max, `${x.wait} ${u} waiting, ${x.ahead} of them ahead of a new job`, `--ahead:${pAhead}%`)}${seg('q-free', x.free, max, `${x.free} ${u} free now`)}</div>${m ? '<b class="me-dot"></b>' : '<span></span>'}<span class="qn num" title="${esc(`${ahead} ${u} ahead of a new job`)}">${ahead}</span></div>`
-  }).join('')}${legend([['q-run', 'running'], ['q-wait', 'waiting'], ['q-free', 'free']])}</div>`
+    const capHtml = cap ? `<div class="qc" style="flex:${x.total}">${seg('q-run', cap.run, scale, `${cap.run} ${u} running`)}${seg('q-free', cap.free, scale, `${cap.free} ${u} free now`)}<u class="qt"><s class="num">${cap.total} total</s></u></div>` : ''
+    const ext = x.ext ? `<div class="qe" style="flex:${x.ext}">${seg('q-wait', x.ext, scale, `${x.wait} ${u} waiting, ${x.ahead} of them ahead of a new job`, `--ahead:${pAhead}%`)}${clip > 0 ? `<b class="num" title="${esc(`${clip} ${u} more waiting than fits here`)}">+${clip}</b>` : ''}</div>` : ''
+    return `<div class="qr" title="${esc(tip)}"><span class="ql" translate="no">${esc(qLabel(r))}</span><div class="qb" style="width:${(100 * x.span) / scale}%">${capHtml}${ext}</div>${m ? '<b class="me-dot"></b>' : '<span></span>'}</div>`
+  }).join('')}${legend([['q-run', 'running'], ['q-free', 'free'], ['q-wait', 'waiting (beyond the total)']])}</div>`
 }
 function bars(list, me, max, tipOf, valOf) {
   return list.map((x) => `<div class="ur ${x.u === me ? 'me' : ''}" title="${esc(tipOf(x))}"><span class="ul" translate="no">${esc(x.u === me ? 'you' : x.u)}</span><div class="ub"><i style="width:${(100 * valOf(x)) / max}%"></i></div><span class="un num">${valOf(x)}</span></div>`).join('')

@@ -106,28 +106,35 @@ test('limits and hero tooltips say the time bands are observed, not a published 
   assert.ok(h.includes('class="u" style="width:81.25%"'), '52 of 64 as a bar')
 })
 
-test('queue: one bar per resource in cores/GPUs with running, waiting and free, a number per segment, details in the tooltip', () => {
+test('queue: capacity (running + free = total) closed by a labelled tick, waiting as a hatched extension after it, a number per segment', () => {
   const v = view()
-  v.nodeList = [node('adroit-14', 'all', 16, 32), node('adroit-15', 'all', 0, 64)] as any      // 16 + 64 = 80 idle cores in partition all
-  v.gpus = [{ label: 'A100', free: 1, used: 3, total: 4, queue: 2, flash: false, holders: [] }, { label: 'MIG 3g.20gb', free: 6, used: 2, total: 8, queue: 0, flash: false, holders: [] }] as any
+  v.gpus = [{ label: 'A100', free: 1, used: 3, total: 4, queue: 2, flash: false, holders: [] }, { label: 'MIG 3g.20gb', free: 0, used: 8, total: 8, queue: 0, flash: false, holders: [] }] as any
   const seg = (n = 0, u = 0) => ({ n, u })
-  const row = (key: string, kind: 'cpu' | 'gpu', o: Record<string, [number, number]>) => ({ key, kind, unit: kind === 'cpu' ? 'cores' : 'GPUs', run: seg(), wait: seg(), limit: seg(), dep: seg(), other: seg(), held: seg(), susp: seg(), ...Object.fromEntries(Object.entries(o).map(([k, [n, u]]) => [k, seg(n, u)])) })
-  v.queue = { rows: [row('CPU', 'cpu', { run: [78, 350], wait: [4, 40], limit: [12, 149], dep: [8, 157], held: [22, 269], susp: [3, 24] }), row('A100', 'gpu', { run: [3, 3], wait: [3, 3], held: [38, 38] }), row('GPU', 'gpu', { wait: [2, 4] })], why: {} as any,
+  const row = (key: string, kind: 'cpu' | 'gpu', cap: any, o: Record<string, [number, number]>) => ({ key, kind, unit: kind === 'cpu' ? 'cores' : 'GPUs', cap, run: seg(), wait: seg(), limit: seg(), dep: seg(), other: seg(), held: seg(), susp: seg(), ...Object.fromEntries(Object.entries(o).map(([k, [n, u]]) => [k, seg(n, u)])) })
+  v.queue = { rows: [row('CPU', 'cpu', { run: 347, free: 101, total: 448 }, { run: [75, 347], wait: [4, 40], limit: [12, 149], dep: [8, 157], held: [22, 269], susp: [3, 24] }), row('A100', 'gpu', { run: 3, free: 1, total: 4 }, { run: [3, 3], wait: [3, 3], held: [38, 38] }),
+    row('MIG 3g.20gb', 'gpu', { run: 8, free: 0, total: 8 }, { run: [5, 8], wait: [7, 7] }), row('GPU', 'gpu', null, { wait: [2, 4] })], why: {} as any,
     users: [{ u: 'ez2798', jobs: 14, held: 0, gpus: 4, cpus: 16, limit_s: 1800, res: 'GPU' }, { u: 'me', jobs: 1, held: 2, gpus: 1, cpus: 4, limit_s: 14400, res: 'A100' }], ahead: { cpu: 0, gpu: 6 }, all_users: 4,
     cpu_users: [{ u: 'bob', cores: 90, jobs: 3 }, { u: 'me', cores: 6, jobs: 1 }], mine: [{ id: '7', kind: 'gpu', res: 'A100', why: 'priority', pos: 3, of: 6 }], running: 9, waiting: 5, held: 39 } as any
   const h = html(v)
   assert.ok(/<span class="vn num"[^>]*>40\u00a0cores ahead/.test(h), 'header: cores ahead of a new CPU job')
-  assert.ok(h.includes('>CPU cores<') && h.includes('>A100 GPUs<') && h.includes('>any GPU type<') && h.includes('>MIG GPUs<'), 'unit in the row label; every GPU type has a row')
-  const cpu = h.split('<div class="qr"').find((x) => x.includes('>CPU cores<'))!
-  assert.ok(/class="q-run"[^>]*><em class="num">350</.test(cpu) && /class="q-wait"[^>]*><em class="num">346</.test(cpu) && /class="q-free"[^>]*><em class="num">80</.test(cpu), 'running 350, waiting 40+149+157, free 80 idle cores')
-  assert.ok(cpu.includes('--ahead:12%'), 'the solid part of waiting is the 40 cores that are ahead of a new job (12 %)')
-  assert.ok(cpu.includes('350 cores running in 78\u00a0jobs (24 of them in 3\u00a0suspended jobs)') && cpu.includes('346 cores waiting') && cpu.includes('40 ahead of a new job') && cpu.includes('149 by their own limit (12\u00a0jobs), 157 by a dependency (8\u00a0jobs)') && cpu.includes('80 cores free now') && cpu.includes('269 cores more on hold in 22\u00a0jobs (not in the bar)'))
-  const a100 = h.split('<div class="qr"').find((x) => x.includes('>A100 GPUs<'))!
-  assert.ok(/class="q-run"[^>]*><em class="num">3</.test(a100) && /class="q-free"[^>]*><em class="num">1</.test(a100) && a100.includes('Your job is #3 of 6 in line') && a100.includes('plus 4 GPUs asking for any GPU type'))
-  assert.ok(/class="qn num" title="7 GPUs ahead of a new job">7</.test(a100), 'typed rows count the any-type jobs ahead too')
+  assert.ok(h.includes('>CPU cores<') && h.includes('>A100 GPUs<') && h.includes('>MIG GPUs<') && h.includes('>any GPU type<'))
+  assert.ok(!h.includes('class="qn'), 'no unlabelled number column')
+  const rowOf = (l: string) => h.split('<div class="qr"').find((x) => x.includes(`>${l}<`))!
+  const num = (s: string, cls: string) => Number(new RegExp(`class="${cls}"[^>]*><em class="num">(\\d+)<`).exec(s)?.[1] ?? 0)
+  const cpu = rowOf('CPU cores')
+  assert.equal(num(cpu, 'q-run') + num(cpu, 'q-free'), 448, 'running + free is the total, not the jobs')
+  assert.ok(cpu.includes('<s class="num">448 total</s>') && cpu.indexOf('class="qt"') < cpu.indexOf('class="qe"'), 'the end tick is labelled and the waiting extension comes after it')
+  assert.equal(num(cpu, 'q-wait'), 346, 'waiting 40 + 149 + 157 as one hatched extension'); assert.ok(cpu.includes('--ahead:12%') && !cpu.includes('class="q-wait"') === false)
+  assert.ok(!/<b class="num"[^>]*>\+/.test(cpu), '346 waiting fits next to 448, no clip')
+  assert.ok(cpu.includes('448 cores in all') && cpu.includes('347 cores running in 75\u00a0jobs, 101 free') && cpu.includes('346 cores waiting on top of that') && cpu.includes('40 ahead of a new job') && cpu.includes('149 by their own limit') && cpu.includes('269 cores more on hold') && cpu.includes('24 cores in 3\u00a0suspended jobs (not running)'))
+  const a100 = rowOf('A100 GPUs')
+  assert.equal(num(a100, 'q-run'), 3, 'a 1-GPU segment is too narrow for its number, it is in the tooltip'); assert.ok(a100.includes('3 GPUs running in 3\u00a0jobs, 1 free') && a100.includes('<s class="num">4 total</s>') && a100.includes('Your job is #3 of 6 in line') && a100.includes('plus 4 GPUs asking for any GPU type'))
+  const mig = rowOf('MIG GPUs'); assert.ok(mig.includes('8 total') && /<b class="num"[^>]*>\+0?/.test(mig) === false, 'waiting 7 of 8 fits')
+  const big = view(); big.gpus = v.gpus; big.queue = { ...(v.queue as any), rows: [row('A100', 'gpu', { run: 3, free: 1, total: 4 }, { wait: [9, 30] })] } as any
+  assert.ok(/<b class="num"[^>]*>\+26<\/b>/.test(html(big)), 'an extension longer than the capacity is clipped and the rest is a +N')
   const px = (s: string) => Number(/class="qb" style="width:([\d.]+)%/.exec(s)![1])
-  assert.equal(px(cpu), 100, 'the longest CPU bar fills its row on its own scale'); assert.ok(px(a100) < 100 || h.includes('class="qb" style="width:100%'), 'GPU rows share a GPU scale')
-  assert.ok(h.includes('class="sw q-run"') && h.includes('class="sw q-wait"') && h.includes('class="sw q-free"') && !h.includes('q-held') && !h.includes('q-block'))
+  assert.equal(px(cpu), 100, 'the longest CPU bar fills its row on its own scale'); assert.ok(px(a100) < 100 && px(mig) <= 100, 'GPU rows share a GPU scale')
+  assert.ok(h.includes('class="sw q-run"') && h.includes('class="sw q-wait"') && h.includes('class="sw q-free"'))
   assert.ok(/class="ur me"[^>]*><span class="ul" translate="no">you<\/span>/.test(h))
   assert.ok(h.includes('ez2798: 14\u00a0jobs, 4\u00a0GPUs each, 30\u00a0min') && h.includes('bob: 90 cores in 3 jobs'))
   assert.equal(askText({ u: 'x', jobs: 1, held: 0, gpus: 1, cpus: 4, limit_s: 14400, res: 'MIG 3g.20gb' }), '1\u00a0job, 1\u00a0MIG GPU each, 4\u00a0h')
