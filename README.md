@@ -3,21 +3,19 @@
 Right-sidebar panel (`gauge` icon), status bar item (`Adroit: 1 running · 0 pending`) and desktop notifications for
 my Slurm jobs on Princeton Adroit, fed by the `adroit-monitor` dashboard (`../server.py`, 127.0.0.1:8620 on the login node).
 
-## What it shows (v0.7)
-One column, six sections, no tabs (design notes and tokens: `dev/design-0.6.md`, `dev/design-0.7.md`; font: IBM Plex Sans, bundled in `src/panel/fonts/`, OFL).
+## What it shows (v0.8 "Machine room")
+Pictures first; text is labels, one number per chart, and hover tooltips (design notes: `dev/design-0.8.md`; font: IBM Plex Sans, bundled in `src/panel/fonts/`, OFL).
 
-* **Biggest job you could start right now**: CPU (on one node), GPU and memory (estimated). Every number sits over its two inputs, free on the cluster (or on one node) and what your limit still allows
-  (QOS and time band named); the smaller one is foreground. The bar is in use (solid) and can start (Princeton orange) on a track as long as your limit. Zero says why and what to do
-  ("All 14 GPUs are busy. 79 GPU jobs are waiting, 38 of them on hold by their owners."). One muted line for longer time limits that get a different amount.
-* **My jobs**: running jobs with a time-limit line, waiting jobs with the reason in plain words. The web page adds jobs finished in the last 24 hours.
-* **Queue**: everyone's running / waiting / on hold per resource; why jobs wait (priority, free nodes, limit, dependency, hold); top waiting users with their ask; where my pending jobs stand
-  (position among waiting jobs on the same resource ordered by priority, Slurm's start estimate), or what a new GPU job would face.
-* **Where the cores are**: partitions you can use (live `scontrol show partition`), partition all use by user (you highlighted), free cores per node.
-* **By time limit**: per QOS, the observed time band (Princeton's QOS rules could not be fetched, see `dev/design-0.7.md`), caps against my use, fairshare.
-* **Cluster** (collapsed in the panel, open on the web page): CPU, memory, GPU use, one history line, GPU types, partitions, nodes on the web page.
+* **Two numbers**: the biggest CPU job (cores on one node) and the number of GPUs you can start now, each over a bar of your limit (used, can start, cluster-free tick).
+* **Cores**: partition all as one cell per core per node (yours orange, others grey, free outline, idle-but-no-memory hatched); the node that fits your biggest job is outlined.
+  Below, the GPU nodes' cores ("GPU jobs only") and a muted "class (rules unconfirmed)" bar that is never counted in your numbers. Hover a node for free cores, free memory and who runs on it.
+* **GPUs**: one tile per GPU by type (yours orange, busy grey, free outline, outlined orange when your limits allow it), waiting-jobs badge per type; hover a busy tile for the user and the time left.
+* **Your jobs**: timeline of elapsed vs time limit with a now line, waiting jobs dashed from Slurm's estimated start, and a strip of jobs finished in the last 24 h (never lists running jobs).
+* **Queue**, **People** (cores running per user with you highlighted, jobs waiting per user), **Your limits** (bullet per QOS; tooltips mark time bands as observed, not published), **Last hour**
+  (free cores in partition all, waiting jobs, busy GPUs, your cores) from the server's ring buffer.
 
-Only the orange segment moves (it eases when numbers change; reduced motion turns that off). History is kept in the worker (ring buffer, one sample per 10 s, 3 h, persisted to plugin storage every ~2 min).
-Capabilities: `storage:own`, `settings:own`, `secrets:own`, `notifications:show`.
+Only the orange segments of the bullets move (they ease; reduced motion turns that off). The last hour comes from the server (`trend` section of the snapshot, 30 s points, kept in memory and in `~/.local/state/adroit-monitor/trend.json`),
+so panel and page show it on first load. Capabilities: `storage:own`, `settings:own`, `secrets:own`, `notifications:show`.
 
 ## Data path (runs on the desktop, data lives on adroit)
 Orca plugin workers run on the desktop, so the worker picks:

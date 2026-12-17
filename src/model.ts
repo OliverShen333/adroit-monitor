@@ -1,5 +1,5 @@
 // Pure logic: merge dashboard data, build the compact view, detect job transitions.
-import type { ClusterView, GpuView, HistoryData, JobView, NodeView, PartView, ViewState } from './protocol'
+import type { ClusterView, GpuView, JobView, NodeView, PartView, RecentJob, ViewState } from './protocol'
 
 /** "1-00:00:00" / "4:00:00" / "30:00" -> seconds. */
 export function parseLimit(l: string): number | null {
@@ -13,39 +13,6 @@ function usedPct(j: any, mineAt: number, now: number): number | null {
   return Math.min(100, Math.round(((j.elapsed_s + Math.max(0, now - mineAt) / 1000) / lim) * 100))
 }
 
-/** Rolling samples (ring buffer, default 3 h at 10 s). Fed from data the worker already has: no extra Slurm calls. */
-export class History {
-  cpu: (number | null)[] = []
-  mem: (number | null)[] = []
-  gpu: (number | null)[] = []
-  mine: (number | null)[] = []
-  myCpu: (number | null)[] = []
-  myGpu: (number | null)[] = []
-  types: Record<string, (number | null)[]> = {}
-  private last = 0
-  constructor(private max = 1080, readonly step = 10000) {}
-  get length(): number { return this.cpu.length }
-  data(): HistoryData { return { step: this.step, cpu: this.cpu, mem: this.mem, gpu: this.gpu, mine: this.mine, myCpu: this.myCpu, myGpu: this.myGpu, types: this.types } }
-  load(v: any): void {
-    if (!v || !Array.isArray(v.cpu) || v.step !== this.step) return
-    this.cpu = v.cpu.slice(-this.max); this.mem = (v.mem ?? []).slice(-this.max); this.gpu = (v.gpu ?? []).slice(-this.max); this.mine = (v.mine ?? []).slice(-this.max)
-    this.myCpu = (v.myCpu ?? []).slice(-this.max); this.myGpu = (v.myGpu ?? []).slice(-this.max)
-    this.types = Object.fromEntries(Object.entries(v.types ?? {}).map(([k, a]: any) => [k, a.slice(-this.max)]))
-  }
-  /** Returns true when a sample was added (at most one per `step`). */
-  sample(c: ClusterView | null, gpus: GpuView[], running: number, mine: { cpus: number; gpus: number }, now = Date.now()): boolean {
-    if (!c || now - this.last < this.step) return false
-    this.last = now
-    const p = (a: number, t: number) => (t ? Math.round((1000 * a) / t) / 10 : 0)
-    this.cpu.push(p(c.cpuAlloc, c.cpuTotal)); this.mem.push(p(c.memAlloc, c.memTotal)); this.gpu.push(p(c.gpuUsed, c.gpuTotal)); this.mine.push(running); this.myCpu.push(mine.cpus); this.myGpu.push(mine.gpus)
-    const n = this.cpu.length
-    for (const g of gpus) { const a = (this.types[g.label] ??= new Array(n - 1).fill(null)); a.push(p(g.used, g.total)) }
-    for (const [k, a] of Object.entries(this.types)) if (a.length < n) a.push(null)
-    if (n > this.max) { for (const a of [this.cpu, this.mem, this.gpu, this.mine, this.myCpu, this.myGpu, ...Object.values(this.types)]) a.shift() }
-    return true
-  }
-}
-
 export const FINAL = ['COMPLETED', 'FAILED', 'TIMEOUT', 'CANCELLED', 'OUT_OF_MEMORY', 'NODE_FAIL', 'PREEMPTED', 'BOOT_FAIL', 'DEADLINE']
 const FLASH_MS = 4000
 
@@ -53,7 +20,7 @@ type Json = any
 
 /** Accumulated dashboard sections (same shape as /api/snapshot). */
 export class Monitor {
-  data: { mine: Json; fast: Json; slow: Json; limits: Json; errors: Json } = { mine: null, fast: null, slow: null, limits: null, errors: {} }
+  data: { mine: Json; fast: Json; slow: Json; limits: Json; trend: Json; errors: Json } = { mine: null, fast: null, slow: null, limits: null, trend: null, errors: {} }
   user = ''
   /** Server `polled.mine` mapped to the client clock (ms), or the receipt time. */
   checkedAt: number | null = null
@@ -67,7 +34,7 @@ export class Monitor {
     const sections = msg.sections ?? msg
     const meta = msg.meta ?? msg
     const changed: string[] = []
-    for (const k of ['mine', 'fast', 'slow', 'limits', 'errors'] as const) {
+    for (const k of ['mine', 'fast', 'slow', 'limits', 'trend', 'errors'] as const) {
       if (sections[k] === undefined || sections[k] === null) continue
       if (JSON.stringify(strip(this.data[k])) !== JSON.stringify(strip(sections[k]))) changed.push(k)
       if (k === 'mine') this.mineAt = now
@@ -124,7 +91,7 @@ export class Monitor {
         const queue = g.queue_effective ?? 0
         const cur = by.get(g.label)
         if (!cur || g.total > cur.total)
-          by.set(g.label, { label: g.label, free: g.total - g.used, used: g.used, total: g.total, queue, flash: false })
+          by.set(g.label, { label: g.label, free: g.total - g.used, used: g.used, total: g.total, queue, flash: false, holders: (g.holders ?? []).map((h: Json) => ({ u: String(h.u), g: Number(h.g) || 0, rem: Number(h.rem) || 0 })) })
       }
     }
     return [...by.values()].map((g) => ({ ...g, flash: (this.flash.get('gpu:' + g.label) ?? 0) > now }))
@@ -141,7 +108,7 @@ export class Monitor {
   nodeList(): NodeView[] {
     return (this.data.fast?.nodes ?? []).map((n: Json): NodeView => ({
       name: n.node, partitions: (n.partitions ?? []).join(','), state: n.state, bad: ['down', 'drain', 'other'].includes(n.bucket),
-      cpuAlloc: n.cpu_alloc, cpuTotal: n.cpu_total, memAlloc: n.mem_alloc, memTotal: n.mem_total, load: n.load ?? 0,
+      cpuAlloc: n.cpu_alloc, cpuTotal: n.cpu_total, memAlloc: n.mem_alloc, memTotal: n.mem_total, load: n.load ?? 0, users: n.users ?? [],
       gpus: Object.values(n.gpus ?? {}).map((g: any) => `${g.label} ${g.used}/${g.total}`).join(' ')
     }))
   }
@@ -157,6 +124,13 @@ export class Monitor {
     }
   }
 
+  /** Jobs of mine that ended in the last 24 h. Anything still running or waiting is left out. */
+  recent(now = Date.now()): RecentJob[] {
+    return (this.data.slow?.history ?? [])
+      .filter((h: Json) => typeof h.end_at === 'number' && h.end_at * 1000 <= now && now - h.end_at * 1000 < 86400000 && !['RUNNING', 'PENDING', 'COMPLETING', 'SUSPENDED', 'REQUEUED'].includes(String(h.state)))
+      .map((h: Json): RecentJob => ({ id: String(h.id), name: String(h.name ?? ''), state: String(h.state), elapsedS: parseElapsed(h.elapsed), endMs: h.end_at * 1000, cpus: Number(h.cpus) || 0, gpus: Number(h.gpus) || 0 }))
+  }
+
   finalState(id: string): string | null {
     const h = (this.data.slow?.history ?? []).find((x: Json) => String(x.id) === id)
     const s = h?.state ? String(h.state).split(' ')[0] : null
@@ -168,7 +142,7 @@ export class Monitor {
     const jobs = this.jobs(now)
     return {
       ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
-      limits: this.data.limits ?? null, queue: this.data.fast?.queue ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
+      limits: this.data.limits ?? null, trend: this.data.trend ?? null, recent: this.recent(now), queue: this.data.fast?.queue ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
       myGpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.gpus, 0),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,
       checkedAt: this.checkedAt, lastChangeAt: this.lastChangeAt
@@ -242,4 +216,10 @@ export function statusText(v: ViewState): { text: string; tone: 'neutral' | 'war
   if (v.conn === 'auth') return { text: 'Adroit: auth error', tone: 'danger' }
   if (v.conn === 'connecting') return { text: 'Adroit: connecting…', tone: 'neutral' }
   return { text: 'Adroit offline', tone: 'warning' }
+}
+
+/** sacct Elapsed ("1-02:03:04", "08:46:12", "00:12.345") to seconds. */
+function parseElapsed(s: unknown): number {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)/.exec(String(s ?? ''))
+  return m ? ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 3600 + Number(m[3]) * 60 + Number(m[4])) : 0
 }

@@ -5,7 +5,6 @@ import { patch, setPainted } from './morph.js'
 
 const root = document.getElementById('app')
 let state = null
-let hist = null
 const ui = { settings: false, isLight: false, theme: null }
 
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch { /* private window */ } } }
@@ -19,7 +18,7 @@ function applyTheme() {
 }
 
 function paint() {
-  const html = render(state, hist, ui, Date.now())
+  const html = render(state, ui, Date.now())
   patch(root, html)
   setPainted(!!state)
 }
@@ -46,9 +45,7 @@ root.addEventListener('change', (e) => {
 // ---- data -----------------------------------------------------------------------
 orca.on?.('theme', () => { applyTheme(); paint() })
 orca.plugin.on('state.changed', (v) => { state = v; paint() })
-orca.plugin.on('history.changed', (h) => { hist = h; paint() })
 applyTheme()
 orca.plugin.request('state.get').then((v) => { state = v; paint() }, () => paint())
-orca.plugin.request('history.get').then((h) => { hist = h; paint() }, () => {})
 setInterval(() => { if (!document.hidden) paint() }, 1000)  // elapsed / "ago" tick locally; no worker traffic
 paint()

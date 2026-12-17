@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ASKPASS_CMD, ASKPASS_SH } from './askpassScript'
-import { describe, History, JobWatch, Monitor, statusText } from './model'
+import { describe, JobWatch, Monitor, statusText } from './model'
 import type { Conn, ViewState } from './protocol'
 import { HttpTransport, TunnelTransport, type Sink, type Transport } from './transports'
 
@@ -48,7 +48,6 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     } catch { resolve(false) }
   }))
   const mon = new Monitor()
-  const hist = new History()
   let tunnelInfo = ''
   const watch = new JobWatch()
   let conn: Conn = 'connecting'
@@ -87,21 +86,14 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     }
   }
 
-  /** One sample per 10 s from data already in memory; pushed to open panels and persisted every ~2 min. */
-  function sampleHistory(): void {
-    const v = view()
-    if (!hist.sample(v.cluster, v.gpus, v.running, { cpus: v.myCpus, gpus: v.myGpus })) return
-    orca.panels.post('history.changed', hist.data())
-    if (hist.length % 12 === 0) void orca.storage.set('history', hist.data() as any)
-  }
 
   const sink: Sink = {
     data(msg) {
       mon.apply(msg)
-      sampleHistory()
+
       void notifyEvents().then(publish)
     },
-    tick(meta) { mon.tick(meta); lastTickAt = Date.now(); sampleHistory(); void publish() },
+    tick(meta) { mon.tick(meta); lastTickAt = Date.now(); void publish() },
     info(text) { if (tunnelInfo !== text) { tunnelInfo = text; void publish() } },
     live() { lastTickAt = Date.now(); if (conn !== 'live') { conn = 'live'; error = ''; void publish() } },
     down(kind, message) {
@@ -144,7 +136,6 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   }
 
   orca.panels.handle('state.get', async () => view())
-  orca.panels.handle('history.get', async () => hist.data())
   orca.panels.handle('retry', async () => { await reconnect(); return view() })
   orca.panels.handle('token.set', async ({ token }) => {
     const t = token.trim()
@@ -176,7 +167,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   ;(dog as any).unref?.()
 
   void (async () => {
-    try { watch.load(await orca.storage.get('jobs')); hist.load(await orca.storage.get('history')) } catch { /* first run */ }
+    try { watch.load(await orca.storage.get('jobs')) } catch { /* first run */ }
     await restart()
   })()
 }

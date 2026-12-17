@@ -20,7 +20,9 @@ export interface JobView {
   /** Slurm's estimated start (epoch ms, from squeue --start), null when unknown. */
   estAt: number | null
 }
-export interface GpuView { label: string; free: number; used: number; total: number; queue: number; flash: boolean }
+/** One running GPU job on a type: owner, GPUs it holds, seconds left of its time limit. */
+export interface GpuHolder { u: string; g: number; rem: number }
+export interface GpuView { label: string; free: number; used: number; total: number; queue: number; flash: boolean; holders: GpuHolder[] }
 export interface PartView {
   name: string; idleNodes: number; nodes: number; cpuIdle: number; cpuAlloc: number; cpuTotal: number
   memAlloc: number; memTotal: number; gpuUsed: number; gpuTotal: number; running: number; pending: number; flash: boolean
@@ -28,28 +30,19 @@ export interface PartView {
 export interface NodeView {
   name: string; partitions: string; state: string; bad: boolean; cpuAlloc: number; cpuTotal: number
   memAlloc: number; memTotal: number; load: number; gpus: string
+  /** Who runs here: [netid, cores, gpus], biggest first. */
+  users: [string, number, number][]
 }
 export interface ClusterView {
   nodes: number; down: number; cpuAlloc: number; cpuTotal: number; memAlloc: number; memTotal: number
   gpuUsed: number; gpuTotal: number; load: number; buckets: Record<string, number>
 }
 
-/** Cluster-use history, one sample per `step` ms, oldest first (ring buffer, up to 3 h). null = no data then. */
-export interface HistoryData {
-  step: number
-  cpu: (number | null)[]
-  mem: (number | null)[]
-  gpu: (number | null)[]
-  /** Number of my running jobs. */
-  mine: (number | null)[]
-  /** CPUs / GPUs my running jobs hold. */
-  myCpu: (number | null)[]
-  myGpu: (number | null)[]
-  /** Percent used per GPU type label. */
-  types: Record<string, (number | null)[]>
-}
+/** Last hour from the server's ring buffer, one point per `step` seconds (about 120). `t` are epoch seconds (server clock). Gaps stay gaps. */
+export interface TrendData { step: number; t: number[]; free: number[]; wait: number[]; gpu: number[]; mine: number[] }
+/** A job of mine that finished in the last 24 h (from sacct). */
+export interface RecentJob { id: string; name: string; state: string; elapsedS: number; endMs: number; cpus: number; gpus: number }
 
-/** The whole queue, summarised by the server (fast.queue). */
 export interface QueueView {
   rows: { key: string; kind: 'cpu' | 'gpu'; running: number; waiting: number; held: number }[]
   why: Record<'priority' | 'nodes' | 'limit' | 'dependency' | 'other' | 'held', number>
@@ -100,6 +93,10 @@ export interface ViewState {
   cluster: ClusterView | null
   /** My limits vs usage, what I can start now (null until the server has polled limits). */
   limits: LimitsView | null
+  /** Last hour of cluster numbers from the server (null until it has any). */
+  trend: TrendData | null
+  /** My jobs that finished in the last 24 h; running or waiting jobs are never in here. */
+  recent: RecentJob[]
   /** Everyone's queue (null until the first cluster poll). */
   queue: QueueView | null
   /** CPUs / GPUs held by my running jobs. */
@@ -118,12 +115,10 @@ declare module 'orca' {
   interface PluginRequests {
     'state.get': { output: ViewState }
     'retry': { output: ViewState }
-    'history.get': { output: HistoryData }
     'token.set': { input: { token: string }; output: { ok: boolean } }
     'notify.set': { input: { on: boolean }; output: { ok: boolean } }
   }
   interface PluginPanelEvents {
     'state.changed': ViewState
-    'history.changed': HistoryData
   }
 }

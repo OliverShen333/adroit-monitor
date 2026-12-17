@@ -10,13 +10,13 @@ html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-mute
 <script>if (new URLSearchParams(location.search).get('still')) document.write('<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')</script></head>
 <body><div id="app"></div>
 <script type="module">
-import { scenario, history } from '/plugin/dev/mock.js'
+import { scenario } from '/plugin/dev/mock.js'
 const q = new URLSearchParams(location.search)
 const theme = q.get('theme') || 'dark'
 document.documentElement.classList.add(theme)
 try { localStorage.setItem('adroit-ui', JSON.stringify({ theme })) } catch {}
-const state = scenario(q.get('state') || 'live2'), hist = history()
-window.orca = { on() {}, plugin: { request: async (m) => (m === 'history.get' ? hist : m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
+const state = scenario(q.get('state') || 'live2')
+window.orca = { on() {}, plugin: { request: async (m) => (m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
 </script>
 <script type="module" src="/plugin/src/panel/panel.js"></script>
 <script type="module">

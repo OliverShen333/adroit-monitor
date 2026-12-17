@@ -16,9 +16,10 @@ function dashboard(frames: () => unknown[]) {
   return new Promise<{ url: string; close: () => void }>((ok) => srv.listen(0, '127.0.0.1', () => ok({ url: `http://127.0.0.1:${(srv.address() as any).port}`, close: () => { srv.closeAllConnections?.(); srv.close() } })))
 }
 
-test('http path: panel state with limits and my usage, status bar, history', async () => {
+test('http path: panel state with limits and my usage, status bar, trend', async () => {
   const s: any = snap([job('1', 'RUNNING', { cpus: 4, gpus: 1, qos: 'gpu-short' })])
   s.limits = { account: 'grad', qos: [], can: [], blocked: [], partitions: [], fairshare: { value: 0.44, account: 'grad' }, at: 1 }
+  s.trend = { step: 30, t: [1, 31], free: [60, 62], wait: [5, 6], gpu: [13, 13], mine: [4, 4] }
   const d = await dashboard(() => [s])
   const host = mockHost({ settings: { transport: 'http', url: d.url }, results: { 'statusBar.update': { ok: true }, 'notifications.show': { delivered: true } } })
   const worker = await mountWorker(main, { host, commands: ['reconnect'] })
@@ -31,8 +32,7 @@ test('http path: panel state with limits and my usage, status bar, history', asy
   assert.equal(v.limits.fairshare.value, 0.44)
   const bar: any = host.callsOf('statusBar.update').at(-1)
   assert.ok(String(bar.text).includes('1 running'), bar.text)
-  const h: any = await worker.request('history.get')
-  assert.equal(h.myCpu.at(-1), 4)
+  assert.equal(v.trend.mine.at(-1), 4)
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate(); d.close()
 })

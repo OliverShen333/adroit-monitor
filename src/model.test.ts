@@ -1,5 +1,5 @@
 import { assert, test } from 'orca/testing'
-import { describe as describeEvent, History, JobWatch, Monitor, parseLimit, statusText } from './model'
+import { describe as describeEvent, JobWatch, Monitor, parseLimit, statusText } from './model'
 import { job, snap } from './fixtures'
 
 test('view: tiles, GPUs merged by type, elapsed start time', () => {
@@ -67,19 +67,23 @@ test('status text for offline and auth', () => {
   assert.equal(statusText({ ...base, conn: 'auth' }).tone, 'danger')
 })
 
-test('time-limit progress and rolling history', () => {
+test('time-limit progress, trend pass-through, finished-in-24h list, GPU holders', () => {
   assert.equal(parseLimit('1-00:00:00'), 86400); assert.equal(parseLimit('4:00:00'), 14400); assert.equal(parseLimit('30:00'), 1800); assert.equal(parseLimit('UNLIMITED'), null)
   const m = new Monitor()
-  m.apply(snap([job('1', 'RUNNING', { limit: '0:20:00', elapsed_s: 600 })]), 0)
-  const v = m.view({ conn: 'live', transport: 't', error: '', notify: true, hasToken: true, tunnel: '' }, 0)
+  const sn: any = snap([job('1', 'RUNNING', { limit: '0:20:00', elapsed_s: 600 })])
+  sn.trend = { step: 30, t: [10, 40], free: [60, 61.5], wait: [3, 4], gpu: [13, 14], mine: [0, 4] }
+  const now = 1_000_000_000_000
+  sn.slow = { history: [
+    { id: '1', name: 'still-running', state: 'RUNNING', elapsed: '00:10:00', end_at: null, cpus: 4, gpus: 0 },
+    { id: '2', name: 'done', state: 'COMPLETED', elapsed: '1-02:03:04', end_at: now / 1000 - 3600, cpus: 8, gpus: 1 },
+    { id: '3', name: 'old', state: 'FAILED', elapsed: '00:01:00', end_at: now / 1000 - 90000, cpus: 1, gpus: 0 },
+    { id: '4', name: 'cancelled-with-state-suffix', state: 'CANCELLED', elapsed: '00:00:30', end_at: now / 1000 - 60, cpus: 1, gpus: 0 }] }
+  m.apply(sn, now)
+  const v = m.view({ conn: 'live', transport: 't', error: '', notify: true, hasToken: true, tunnel: '' }, now)
   assert.equal(v.jobs[0].usedPct, 50)
   assert.equal(v.cluster?.buckets.down, 1)
-  const h = new History(3, 10)
-  for (let i = 0; i < 6; i++) h.sample(v.cluster, v.gpus, 1, { cpus: 4, gpus: 1 }, i * 10)
-  assert.equal(h.cpu.length, 3)
-  assert.equal(h.sample(v.cluster, v.gpus, 1, { cpus: 4, gpus: 1 }, 51), false)   // rate-limited, no extra polls
-  assert.equal(h.cpu[0], 30.5); assert.equal(h.gpu[0], 85.7); assert.equal(h.mine[0], 1); assert.equal(h.myCpu[0], 4); assert.equal(h.myGpu[0], 1)
-  assert.deepEqual(Object.keys(h.types), ['A100', 'MIG 3g.20gb', 'A40'])
-  assert.equal(h.types['A100'][0], 100)
-  const r = new History(3, 10); r.load(JSON.parse(JSON.stringify(h.data()))); assert.deepEqual(r.cpu, h.cpu)
+  assert.deepEqual(v.trend?.free, [60, 61.5])
+  assert.deepEqual(v.recent.map((r) => r.id), ['2', '4'], 'running jobs and jobs older than 24 h are not listed as finished')
+  assert.equal(v.recent[0].elapsedS, 93784)
+  assert.ok(Array.isArray(v.gpus[0].holders))
 })
