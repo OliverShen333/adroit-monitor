@@ -2,7 +2,7 @@
 // Closing a session and quitting an agent are two presses: the first asks the server what would happen (nothing is changed), the page shows exactly that, and only a separate second
 // press sends the one-time nonce the server handed out. The server refuses anything else, so this is a convenience, not the guard (see agents.py Confirm).
 /** Sections that can fold, per view. */
-export const FOLD_KEYS = { cpu: ['map', 'jobs', 'queue', 'people', 'lim', 'hour'], gpu: ['wall', 'jobs', 'queue', 'people', 'lim', 'hour'], agents: ['node', 'bots', 'projects', 'outside'] }
+export const FOLD_KEYS = { cpu: ['map', 'jobs', 'queue', 'people', 'lim', 'hour', 'storage'], gpu: ['wall', 'jobs', 'queue', 'people', 'lim', 'hour'], agents: ['node', 'bots', 'projects', 'outside'] }
 const GUARD_MS = 600   // a double-click is one press, not two
 
 const why = (r) => (r.refused ?? []).map((x) => `${x.title || x.id}: ${x.why}`).join('; ')

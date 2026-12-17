@@ -271,3 +271,13 @@ details.more[open] > summary::before { content: '– '; }
 
 .hs { white-space: pre; } .hu { padding-right: .05em; }
 .head .ago { white-space: nowrap; font-size: 11px; } .vsw button { padding: 4px 6px; }
+
+/* limits: group cap under the per-user bullet, submit warning */
+.lb { display: flex; flex-direction: column; gap: 3px; min-width: 0; } .gb2 { position: relative; display: flex; align-items: center; height: 10px; border-radius: 2px; background: var(--v-track); overflow: hidden; } .gb2 i { position: absolute; left: 0; top: 0; bottom: 0; background: color-mix(in srgb, var(--fg) 30%, transparent); }
+.gb2 em { position: relative; font-style: normal; font-size: 9px; padding: 0 4px; color: var(--fg); }
+.warn { margin-left: 6px; font-size: 9px; font-weight: 500; padding: 0 4px; border-radius: 3px; color: var(--on-wait); background: var(--c-wait); white-space: nowrap; }
+.lr { align-items: start; } .ln { padding-top: 0; }
+/* storage and maintenance */
+.st1 { display: grid; grid-template-columns: 70px minmax(0, 1fr) auto; align-items: center; gap: 8px; font-size: 11px; } .st1 > span:first-child { color: var(--muted); } .stb { position: relative; height: 10px; border-radius: 2px; background: var(--v-track); overflow: hidden; } .stb i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--c-run); } .stb.hot i { background: var(--c-wait); } .stb u { position: absolute; left: 80%; top: 0; bottom: 0; width: 1.5px; background: var(--fg); opacity: .5; }
+.maint { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 6px; font-size: 12px; box-shadow: inset 0 0 0 1.5px var(--c-wait); } .maint b { font-weight: 600; }
+.hero .bl.hbar .u { background: var(--v-me); } .hero .bl.hbar .cn { background: var(--c-free); } .hl.cs { color: var(--c-free); font-weight: 500; }

@@ -110,6 +110,8 @@ export interface BotView {
 export interface BotsView { at: number; bots: BotView[]; errors: string[] }
 /** Last hour of the agents' numbers (30 s points): their RAM and CPU, and the user's cgroup working set (both in MB) and CPU cores. */
 export interface AgentTrend { step: number; t: number[]; ag_ram: number[]; cg_ws: number[]; ag_cpu: number[]; cg_cpu: number[] }
+export interface StorageView { at: number; fs: { mount: string; name: string; used: number; limit: number; max: number; files_used?: number; files_limit?: number; files_max?: number }[] }
+export interface Reservation { name: string; start: number | null; end: number | null; nodes: string; n: number; flags: string; users: string; accounts: string }
 /** Alert limits (0 = off) and what the plugin has already told the owner. */
 export interface AlertSettings { ramMb: number; waitMin: number }
 
@@ -134,6 +136,10 @@ export interface ViewState {
   agents: AgentsView | null
   bots: BotsView | null
   agtrend: AgentTrend | null
+  /** Disk quotas of /home and /scratch/network (checkquota every 12 min), null until polled. */
+  storage: StorageView | null
+  /** Slurm reservations that have not ended (maintenance windows); empty = no banner. */
+  reservations: Reservation[]
   /** Plugin version the server runs, and the alert limits. */
   version: string
   alerts: AlertSettings

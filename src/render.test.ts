@@ -16,7 +16,7 @@ function view(): ViewState {
     gpus: [{ label: 'A100', free: 1, used: 3, total: 4, queue: 2, flash: false, holders: [{ u: 'me', g: 1, rem: 5400 }, { u: 'ann', g: 2, rem: 1800 }] },
       { label: 'MIG 3g.20gb', free: 8, used: 0, total: 8, queue: 0, flash: false, holders: [] }],
     nodeList: [node('adroit-14', 'all,class', 16, 32, [['ann', 10, 0], ['me', 6, 0]]), node('adroit-15', 'all', 32, 32, [['bob', 32, 0]]), node('adroit-h11n6', 'all', 58, 64, [['bob', 58, 0]], { memAlloc: 499000, memTotal: 500000 }),
-      node('adroit-h11g1', 'gpu', 40, 96, [['ann', 40, 2]]), node('adroit-h12n3', 'all', 0, 64, [], { bad: true, state: 'drain' })],
+      node('adroit-h11g1', 'gpu', 40, 96, [['ann', 40, 2]]), node('adroit-c1', 'class', 2, 32), node('adroit-c2', 'class', 10, 32), node('adroit-h12n3', 'all', 0, 64, [], { bad: true, state: 'drain' })],
     cluster: { nodes: 5, down: 1, cpuAlloc: 146, cpuTotal: 288, memAlloc: 1, memTotal: 2, gpuUsed: 3, gpuTotal: 12, load: 1, buckets: {} },
     checkedAt: NOW - 1000, lastChangeAt: null, notify: true, hasToken: true, tunnel: 'tunnel · Duo ok', myCpus: 6, myGpus: 1, queue: null,
     trend: { step: 30, t: Array.from({ length: 60 }, (_, i) => NOW / 1000 - (59 - i) * 30), free: Array(60).fill(40), wait: Array(60).fill(7), gpu: Array(60).fill(3), mine: Array(60).fill(6) }, recent: [],
@@ -41,12 +41,12 @@ test('headroom: each number is min(free, my limit left); one node bounds a CPU j
 test('the default view is pictures: no paragraphs, no headings written as sentences', () => {
   const h = html()
   assert.ok(!/<p[ >]/.test(h), 'no paragraphs')
-  assert.ok(h.includes('<span class="hu">6</span><span class="hs"> / 18</span>') && h.includes('in use / total you can use now'), 'CPU hero: in use / total you can use now (6 in use + 12 startable)')
-  assert.ok(h.includes('In use now: 6 cores') && h.includes('the smaller of 227 free on the cluster and 12 left on your medium limit; left on your medium limit binds') && h.includes('Total you can use now: 18'), 'hover gives the parts and what binds')
+  assert.ok(h.includes('<span class="hu">6</span><span class="hs"> / 64</span><small>cores (medium)</small>') && h.includes('+12 can start now'), 'CPU hero: in use / your cap, then +N can start now')
+  assert.ok(h.includes('In use now: 6 cores') && h.includes('Your cap: 64 cores per user on medium') && h.includes('Can start now: 12 = the smaller of 227 free on the cluster and 12 left on your medium limit; left on your medium limit binds'), 'hover keeps the breakdown')
   for (const t of ['Cores', 'Your jobs', 'Your limits', 'Last hour']) assert.ok(new RegExp(`<span>${t}</span>`).test(h), t)
   assert.ok(!h.includes('<span>GPUs</span>') && !h.includes('class="wall"'), 'the GPU wall is on the GPU tab')
   const g = ghtml()
-  assert.ok(g.includes('<span class="hu">1</span><span class="hs"> / 4</span><small>GPUs</small>') && g.includes('<span>GPUs</span>') && g.includes('<span>Your GPU jobs</span>') && !g.includes('class="nmap"'))
+  assert.ok(g.includes('<span class="hu">1</span><span class="hs"> / 4</span><small>GPUs (gpu-short)</small>') && g.includes('+3 can start now') && g.includes('<span>GPUs</span>') && g.includes('<span>Your GPU jobs</span>') && !g.includes('class="nmap"'))
 })
 
 test('node map: one cell per core, mine in the accent, memory-starved nodes hatched, fitting node outlined', () => {
@@ -67,8 +67,8 @@ test('GPU-node cores are one line in the GPU section, not a waffle; class is a m
   assert.ok(!h.includes('GPU nodes <em>') && !h.includes('h11g1'), 'no map of the GPU nodes')
   assert.ok(h.includes('GPU nodes: 56 idle CPU cores, usable only with a GPU') && h.indexOf('GPU nodes:') > h.indexOf('<span>GPUs'))
   const c = html()
-  assert.ok(c.includes('class <em>(rules unconfirmed)</em>') && c.includes('30 free') && !c.includes('GPU nodes:'))
-  assert.ok(c.includes('class="hs"> / 18<'), 'hero unchanged by class cores')
+  assert.ok(c.includes('class <em>(coursework only)</em>') && c.includes('<b class="num">52 free</b>') && c.includes('14 belong to both all and class; they are counted once, under Cores') && !c.includes('GPU nodes:'), 'class strip counts only the class-only nodes (64 cores, 12 used), labelled coursework only')
+  assert.ok(c.includes('class="hs"> / 64<'), 'hero unchanged by class cores')
 })
 
 test('GPU wall: my tile first in the accent, hover names the user and time left, waiting badge per type', () => {
@@ -197,14 +197,32 @@ test('sections fold: the header is a button with aria-expanded, a folded section
   const folded = html(v, { ...ui, fold: { cpu: { people: true, lim: true, queue: true } } } as any)
   assert.ok(/data-key="people" aria-expanded="false"/.test(folded) && !folded.includes('<div class="us run">') && folded.includes('top jq3919 80 cores'), 'People folds to its biggest user')
   assert.ok(folded.includes('nothing near a limit') || folded.includes(' near<'), 'Your limits folds to a verdict') ; assert.ok(!folded.includes('class="lm"'))
-  assert.ok(folded.includes('class="hs"> / 18<') && folded.includes('<span>Cores</span>') && folded.includes('class="nmap"'), 'the hero and the other sections stay')
+  assert.ok(folded.includes('class="hs"> / 64<') && folded.includes('<span>Cores</span>') && folded.includes('class="nmap"'), 'the hero and the other sections stay')
   const u: any = { ...ui, view: 'cluster' }
   await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({}))
   assert.deepEqual(u.fold, { cpu: { people: true } }); assert.equal(u.foldChanged, true)
   await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({})); assert.deepEqual(u.fold.cpu, {})
-  await agentAct(u, 'fold-all', {}, async () => ({})); assert.equal(Object.keys(u.fold.cpu).length, 6)
+  await agentAct(u, 'fold-all', {}, async () => ({})); assert.equal(Object.keys(u.fold.cpu).length, 7)
   await agentAct(u, 'unfold-all', {}, async () => ({})); assert.deepEqual(u.fold.cpu, {})
   const a: any = { ...ui, view: 'agents' }; await agentAct(a, 'fold-all', {}, async () => ({})); assert.deepEqual(Object.keys(a.fold.agents).sort(), ['bots', 'node', 'outside', 'projects'])
   assert.ok(html(v, { ...ui, settings: true } as any).includes('data-act="fold-all"') && html(v, { ...ui, settings: true } as any).includes('data-act="unfold-all"'), 'settings menu has Fold all / Unfold all')
   assert.ok(render(view(), { web: true, isLight: false, view: 'cluster' }, NOW).includes('data-act="unfold-all"'), 'so does the web footer')
+})
+
+test('v0.9.4: hero says +0 now with the reason; GrpTRES bar and submit badge in Your limits; storage amber at 80 %; maintenance banner only when a reservation exists', () => {
+  const v = view()
+  ;(v.limits!.qos[0] as any).caps.grp_cpu = 200; (v.limits!.qos[0] as any).group = { cpus: 126, gpus: 0, running: 5, pending: 0 }; (v.limits!.qos[0] as any).caps.submit_pu = 100; (v.limits!.qos[0] as any).use.submitted = 72
+  const h = html(v)
+  assert.ok(h.includes('group 126/200') && h.includes('QOS-wide group cap: everyone together may use 200 cores; 126 in use now, 74 left'), 'group cap and its use next to the per-user cap')
+  assert.ok(h.includes('submit 72/100') && !html().includes('class="warn"'), 'submit badge from 70 %, not below')
+  ;(v.limits!.qos[0] as any).use.submitted = 69; assert.ok(!html(v).includes('class="warn"'))
+  const full = view(); ;(full.limits!.can[1] as any).items = [{ label: 'MIG 3g.20gb', total: 8, free: 0, can: 0 }]; (full.limits!.can[1] as any).can_total = 0
+  assert.ok(ghtml(full).includes('+0 now: all GPUs busy'), 'reason when nothing can start')
+  assert.ok(!html().includes('class="maint"') && !html().includes('<span>Storage</span>'), 'no banner and no storage section without data')
+  v.reservations = [{ name: 'maint-dec', start: NOW / 1000 + 86400, end: NOW / 1000 + 90000, nodes: 'adroit-[1-9]', n: 9, flags: 'MAINT', users: 'root', accounts: '' }] as any
+  v.storage = { at: 1, fs: [{ mount: '/home', name: 'Adroit home', used: 8.5 * 2 ** 30, limit: 9.3 * 2 ** 30, max: 10 * 2 ** 30, files_used: 39300, files_limit: 975000 }, { mount: '/scratch/network', name: 'scratch', used: 4 * 2 ** 30, limit: 488 * 2 ** 30, max: 500 * 2 ** 30 }] } as any
+  const m = html(v)
+  assert.ok(m.includes('class="maint"') && m.includes('Maintenance</b> maint-dec') && m.includes('Jobs whose time limit crosses this window will wait'))
+  assert.ok(/class="stb hot"/.test(m) && (m.match(/class="stb /g) ?? []).length === 2 && m.includes('near a limit') && m.includes('Above 80 % of the limit'), 'only home (91 %) is amber')
+  assert.ok(!ghtml(v).includes('<span>Storage</span>'), 'storage lives on the CPU tab')
 })

@@ -20,7 +20,7 @@ type Json = any
 
 /** Accumulated dashboard sections (same shape as /api/snapshot). */
 export class Monitor {
-  data: { mine: Json; fast: Json; slow: Json; limits: Json; trend: Json; agents: Json; bots: Json; agtrend: Json; errors: Json } = { mine: null, fast: null, slow: null, limits: null, trend: null, agents: null, bots: null, agtrend: null, errors: {} }
+  data: { mine: Json; fast: Json; slow: Json; limits: Json; trend: Json; agents: Json; bots: Json; agtrend: Json; storage: Json; errors: Json } = { mine: null, fast: null, slow: null, limits: null, trend: null, agents: null, bots: null, agtrend: null, storage: null, errors: {} }
   user = ''
   version = ''
   /** Server `polled.mine` mapped to the client clock (ms), or the receipt time. */
@@ -35,7 +35,7 @@ export class Monitor {
     const sections = msg.sections ?? msg
     const meta = msg.meta ?? msg
     const changed: string[] = []
-    for (const k of ['mine', 'fast', 'slow', 'limits', 'trend', 'agents', 'bots', 'agtrend', 'errors'] as const) {
+    for (const k of ['mine', 'fast', 'slow', 'limits', 'trend', 'agents', 'bots', 'agtrend', 'storage', 'errors'] as const) {
       if (sections[k] === undefined || sections[k] === null) continue
       if (JSON.stringify(strip(this.data[k])) !== JSON.stringify(strip(sections[k]))) changed.push(k)
       if (k === 'mine') this.mineAt = now
@@ -145,7 +145,7 @@ export class Monitor {
     const jobs = this.jobs(now)
     return {
       ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
-      limits: this.data.limits ?? null, trend: this.data.trend ?? null, agents: this.data.agents ?? null, bots: this.data.bots ?? null, agtrend: this.data.agtrend ?? null, version: this.version,
+      limits: this.data.limits ?? null, trend: this.data.trend ?? null, agents: this.data.agents ?? null, bots: this.data.bots ?? null, agtrend: this.data.agtrend ?? null, storage: this.data.storage ?? null, reservations: this.data.slow?.reservations ?? [], version: this.version,
       alerts: base.alerts ?? { ramMb: 2048, waitMin: 10 }, recent: this.recent(now), queue: this.data.fast?.queue ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
       myGpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.gpus, 0),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,

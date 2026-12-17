@@ -45,3 +45,6 @@ Sections fold (`sec()` in viz.js is shared by both views): header button with ch
 
 ## 0.9.3
 Cluster is split into CPU and GPU tabs (`machineRoom` picks the pieces by tab; views are cpu | gpu | agents, an old saved `cluster` means cpu; fold state is per tab). Hero = `used / total` where total = used + what can still start now (same min of free, QOS headroom and group cap as before), used in orange, the hover names the parts and the binding one. The trend ring gained `gwait` (waiting GPU jobs) for the GPU tab's last hour (an hour of history from before the upgrade is dropped once, the file format changed).
+
+## 0.9.4
+From the Neon review: storage quotas, maintenance banner, GrpTRES on gpus too (and shown), a wait estimate that never calls `sbatch --test-only` (`wait_estimate` in server.py, from polled nodes, limits and the queue summary, each queue row now carries the three soonest-ending running jobs), class deduped and labelled, MaxSubmit badge at 70 %, Quit hardened (`protected()` in agents.py). Owner's hero: big `in use / cap (qos)`, `+N can start now` or `+0 now: reason`, bar in use orange + can-start green.

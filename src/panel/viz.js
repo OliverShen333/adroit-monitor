@@ -44,11 +44,12 @@ export const legend = (items) => `<div class="lg">${items.map(([cls, t]) => `<sp
 
 /** Compact, muted third block: the class partition (shares nodes with all; its rules are not confirmed, so it is never counted in my numbers). */
 function classBlock(v) {
-  const p = (v.parts ?? []).find((x) => x.name === 'class')
-  if (!p) return ''
-  const used = Math.round((100 * p.cpuAlloc) / Math.max(1, p.cpuTotal))
-  const tip = `class partition: ${p.cpuIdle} of ${p.cpuTotal} cores idle on ${p.nodes} nodes.\nIt uses the same machines as all and is meant for courses; its rules are not confirmed, so these cores are not counted in your numbers.`
-  return `<div class="cls" title="${esc(tip)}"><div class="cl-h"><span>class <em>(rules unconfirmed)</em></span><b class="num">${p.cpuIdle} free</b></div><div class="cl-b" role="img" aria-label="${esc(`class: ${p.cpuIdle} of ${p.cpuTotal} cores free`)}"><i style="width:${used}%"></i></div></div>`
+  const nodes = (v.nodeList ?? []).filter((n) => { const ps = n.partitions.split(','); return ps.includes('class') && !ps.includes('all') && !n.bad })
+  if (!nodes.length) return ''
+  const shared = (v.nodeList ?? []).filter((n) => { const ps = n.partitions.split(','); return ps.includes('class') && ps.includes('all') })
+  const total = sum(nodes.map((n) => n.cpuTotal)), alloc = sum(nodes.map((n) => n.cpuAlloc)), idle = Math.max(0, total - alloc)
+  const tip = `class partition, coursework only: ${idle} of ${total} cores idle on ${nodes.length} nodes that only class uses.\n${shared.length ? `${shared.map((n) => shortNode(n.name)).join(', ')} belong to both all and class; they are counted once, under Cores.\n` : ''}Its rules are not confirmed, so these cores are not in your numbers.`
+  return `<div class="cls" title="${esc(tip)}"><div class="cl-h"><span>class <em>(coursework only)</em></span><b class="num">${idle} free</b></div><div class="cl-b" role="img" aria-label="${esc(`class: ${idle} of ${total} cores free`)}"><i style="width:${Math.round((100 * alloc) / Math.max(1, total))}%"></i></div></div>`
 }
 
 // ------------------------------------------------------------------ GPU wall
@@ -71,27 +72,29 @@ function gpuGroup(g, v, canN) {
 
 // ------------------------------------------------------------------ hero and limits
 /** Bullet: my use (ink), what I can start (accent), the cap as the track, a tick where the cluster's free resources end. */
-function bullet(cap, used, can, free, title) {
+function bullet(cap, used, can, free, title, hero = false) {
   const scale = Math.max(1, cap ?? used + can)
   const p = (x) => Math.min(100, (100 * x) / scale)
-  return `<div class="bl" role="img" aria-label="${esc(title)}" title="${esc(title)}"><i class="u" style="width:${p(used)}%"></i><i class="cn" style="left:${p(used)}%;width:${p(Math.min(can, Math.max(0, scale - used)))}%"></i>${free != null && used + free < scale ? `<i class="tk" style="left:${p(used + free)}%"></i>` : ''}</div>`
+  return `<div class="bl ${hero ? 'hbar' : ''}" role="img" aria-label="${esc(title)}" title="${esc(title)}"><i class="u" style="width:${p(used)}%"></i><i class="cn" style="left:${p(used)}%;width:${p(Math.min(can, Math.max(0, scale - used)))}%"></i>${free != null && used + free < scale ? `<i class="tk" style="left:${p(used + free)}%"></i>` : ''}</div>`
 }
+const gbs = (b) => (b >= 1024 ** 4 ? `${(b / 1024 ** 4).toFixed(1)}\u00a0TB` : `${(b / 1024 ** 3).toFixed(b >= 1024 ** 3 * 100 ? 0 : 1)}\u00a0GB`)
 const BAND_NOTE = 'observed from jobs in the queue, not a published rule'
-/** One hero per tab: "in use / total you can use now" = what my running jobs use, and that plus what I can still start now (the smaller of free on the cluster and my best QOS headroom). */
+/** One hero per tab: big "in use / your cap" (the per-user cap of the QOS that gives the most), then "+N can start now" = the smaller of what is free on the cluster and
+ *  what is left on your per-user and group (GrpTRES) caps, or "+0 now: <reason>". The bar: in use (orange) and can start now (green) against the cap. */
 function hero(v, hr, kind) {
   const gpu = kind === 'gpu', m = gpu ? hr?.gpu : hr?.cpu
   const gpuJobsCpu = sum(v.jobs.filter((j) => j.state === 'RUNNING' && j.gpus > 0).map((j) => j.cpus))
   const used = gpu ? v.myGpus : Math.max(0, v.myCpus - gpuJobsCpu), unit = gpu ? 'GPUs' : 'cores'
-  const total = m ? used + m.can : used
-  let tip = ''
+  let tip = '', cap = null, can = 0, reason = ''
   if (m) {
-    const lims = [['free on the cluster', m.free], [`left on your ${m.qos} limit`, m.head], ...(m.grp != null ? [['left on the group cap', m.grp]] : [])].filter(([, x]) => x != null)
+    can = m.can; cap = m.cap ?? used + can
+    const lims = [['free on the cluster', m.free], [`left on your ${m.qos} limit`, m.head], ...(m.grp != null ? [['left on the QOS group cap', m.grp]] : [])].filter(([, x]) => x != null)
     const bind = lims.reduce((a, b) => (b[1] < a[1] ? b : a))
     const types = gpu ? m.types.filter((t) => t.can > 0).map((t) => resWord(t.label)) : []
-    tip = `In use now: ${used} ${unit} (your running ${gpu ? 'GPU jobs' : 'jobs without a GPU'}).\nStill startable now: ${m.can} = the smaller of ${lims.map(([n, x]) => `${x} ${n}`).join(' and ')}; ${bind[0]} binds.${gpu && types.length ? `\nFree types: ${types.join(', ')}.` : ''}\nTotal you can use now: ${total}${m.max_s ? ` (jobs up to ${span(m.max_s)}, ${BAND_NOTE})` : ''}.${gpu ? '' : `\nOne job fits one node: at most ${m.node?.best ?? '?'} cores${m.node?.names?.length ? ` (${m.node.names.map(shortNode).join(', ')})` : ''}.`}`
+    if (!can) reason = m.jobsHead === 0 ? 'you are at your running-job limit' : gpu && m.free === 0 ? 'all GPUs busy' : !gpu && m.free === 0 ? 'no idle cores' : m.head === 0 ? `at your ${m.qos} limit` : m.grp === 0 ? 'the QOS group cap is used up' : 'nothing fits'
+    tip = `In use now: ${used} ${unit} (your running ${gpu ? 'GPU jobs' : 'jobs without a GPU'}).\nYour cap: ${m.cap ?? 'none'} ${unit} per user on ${m.qos}${m.max_s ? ` (jobs up to ${span(m.max_s)}, ${BAND_NOTE})` : ''}.\nCan start now: ${can} = the smaller of ${lims.map(([n, x]) => `${x} ${n}`).join(' and ')}; ${bind[0]} binds.${gpu && types.length ? `\nFree types: ${types.join(', ')}.` : ''}${gpu ? '' : `\nOne job fits one node: at most ${m.node?.best ?? '?'} cores${m.node?.names?.length ? ` (${m.node.names.map(shortNode).join(', ')})` : ''}.`}`
   }
-  const label = gpu && m && m.free === 0 && !used ? 'in use / total you can use now · none free' : 'in use / total you can use now'
-  return `<div class="hero one"><div class="hb" title="${esc(tip)}"><b class="big num ${m && total ? '' : 'no'}"><span class="hu">${m ? used : '–'}</span><span class="hs"> / ${m ? total : '–'}</span><small>${unit}</small></b><span class="hl">${label}</span>${m ? bullet(m.cap, m.used, m.can, m.free, `${used} in use, ${m.can} more startable`) : ''}</div></div>`
+  return `<div class="hero one"><div class="hb" title="${esc(tip)}"><b class="big num ${m ? '' : 'no'}"><span class="hu">${m ? used : '–'}</span><span class="hs"> / ${m ? cap : '–'}</span><small>${unit}${m ? ` (${esc(m.qos)})` : ''}</small></b><span class="hl ${can ? 'cs' : ''}">${m ? (can ? `+${can} can start now` : `+0 now: ${reason}`) : 'no limits data yet'}</span>${m ? bullet(cap, used, can, m.free, `${used} in use, ${can} can start now, of ${cap}`, true) : ''}</div></div>`
 }
 function limitRows(v) {
   const L = v.limits
@@ -101,10 +104,11 @@ function limitRows(v) {
     const cap = q.gpu ? q.caps.gpu_pu : q.caps.cpu_pu, used = q.gpu ? q.use.gpus : q.use.cpus, c = canBy[q.name]
     const can = q.gpu ? c?.can_total ?? 0 : c?.can ?? 0
     const free = q.gpu ? (c?.items ?? []).reduce((a, i) => a + i.free, 0) : c?.free ?? null
-    return { name: q.name, cap, used, can: Math.min(can, Math.max(0, cap - used)), free, band: q.band, unit: q.gpu ? 'GPUs' : 'cores', c: q.caps }
+    const grp = q.gpu ? q.caps.grp_gpu : q.caps.grp_cpu, grpUsed = q.gpu ? q.group.gpus : q.group.cpus
+    return { name: q.name, cap, used, can: Math.min(can, Math.max(0, cap - used)), free, band: q.band, unit: q.gpu ? 'GPUs' : 'cores', c: q.caps, grp: grp ?? null, grpUsed, subs: q.use.submitted, subCap: q.caps.submit_pu }
   })
 }
-const limTip = (r) => `${r.name}: you use ${r.used} of ${r.cap} ${r.unit}; you can start ${r.can} more now; ${r.free ?? '?'} free on the cluster.${r.c.cpu_job != null ? `\nAt most ${r.c.cpu_job} cores per job.` : ''}${r.c.jobs_pu != null ? `\nUp to ${r.c.jobs_pu} running jobs.` : ''}${r.band ? `\nJobs seen here run from ${span(r.band.min_s)} to ${span(r.band.max_s)} (${BAND_NOTE}).` : ''}`
+const limTip = (r) => `${r.name}: you use ${r.used} of ${r.cap} ${r.unit}; you can start ${r.can} more now; ${r.free ?? '?'} free on the cluster.${r.c.cpu_job != null ? `\nAt most ${r.c.cpu_job} cores per job.` : ''}${r.grp != null ? `\nQOS-wide group cap: everyone together may use ${r.grp} ${r.unit}; ${r.grpUsed} in use now, ${Math.max(0, r.grp - r.grpUsed)} left. That is counted in what you can start.` : ''}${r.c.jobs_pu != null ? `\nUp to ${r.c.jobs_pu} running jobs.` : ''}${r.subCap && r.subs / r.subCap >= 0.7 ? `\nSubmitted jobs ${r.subs} of ${r.subCap}: close to the submit limit.` : ''}${r.band ? `\nJobs seen here run from ${span(r.band.min_s)} to ${span(r.band.max_s)} (${BAND_NOTE}).` : ''}`
 
 // ------------------------------------------------------------------ jobs timeline
 function timeLeft(s) { return dur(Math.max(0, s)) }
@@ -268,6 +272,28 @@ export const sec = (k, title, number, body, tip = '', summary = '') => {
 /** The three views: cpu, gpu (Slurm) and agents. Old saved value "cluster" means cpu. */
 export const viewOf = (ui) => (ui?.view === 'agents' ? 'agents' : ui?.view === 'gpu' ? 'gpu' : 'cpu')
 
+/** Disk quotas: bar of used against the soft limit, amber from 80 % (bytes or files). */
+function storage(v) {
+  const fs = v.storage?.fs ?? []
+  if (!fs.length) return ''
+  const row = (f) => {
+    const pb = f.used / f.limit, pf = f.files_limit ? f.files_used / f.files_limit : 0, hot = Math.max(pb, pf) >= 0.8
+    const tip = `${f.name} (${f.mount}): ${gbs(f.used)} of ${gbs(f.limit)} (hard limit ${gbs(f.max)})${f.files_limit ? `\nFiles: ${Math.round(f.files_used).toLocaleString()} of ${Math.round(f.files_limit).toLocaleString()}` : ''}${hot ? '\nAbove 80 % of the limit.' : ''}`
+    return `<div class="st1" title="${esc(tip)}"><span translate="no">${esc(f.mount === '/scratch/network' ? 'scratch' : f.mount)}</span><div class="stb ${hot ? 'hot' : ''}" role="img" aria-label="${esc(tip.replace(/\n/g, '. '))}"><i style="width:${Math.min(100, 100 * pb)}%"></i><u></u></div><span class="num ${hot ? 'near' : ''}">${gbs(f.used)} of ${gbs(f.limit)}</span></div>`
+  }
+  const worst = fs.reduce((a, f) => (Math.max(f.used / f.limit, f.files_limit ? f.files_used / f.files_limit : 0) > Math.max(a.used / a.limit, a.files_limit ? a.files_used / a.files_limit : 0) ? f : a))
+  const hotAny = fs.some((f) => Math.max(f.used / f.limit, f.files_limit ? f.files_used / f.files_limit : 0) >= 0.8)
+  return sec('storage', 'Storage', hotAny ? 'near a limit' : '', `<div class="us">${fs.map(row).join('')}</div>`, 'checkquota, refreshed every 12 minutes', `${worst.mount === '/scratch/network' ? 'scratch' : worst.mount} ${Math.round((100 * worst.used) / worst.limit)} %${hotAny ? ', near a limit' : ''}`)
+}
+
+/** Maintenance (any reservation that has not ended): only drawn when there is one. */
+function maintenance(v, now) {
+  const rs = (v.reservations ?? []).filter((r) => !r.end || r.end * 1000 > now)
+  if (!rs.length) return ''
+  const when = (t) => (t ? new Date(t * 1000).toLocaleString([], { weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '?')
+  return `<div class="maint" role="status" data-k="maint">${rs.map((r) => `<span title="${esc(`${r.name}: ${r.n} nodes (${r.nodes}), flags ${r.flags || 'none'}`)}"><b>${/MAINT/.test(r.flags) ? 'Maintenance' : 'Reservation'}</b> ${esc(r.name)}: ${when(r.start)} to ${when(r.end)}</span>`).join('')}<span class="mut">Jobs whose time limit crosses this window will wait until it ends.</span></div>`
+}
+
 export function machineRoom(v, ui, now) {
   const kind = viewOf(ui) === 'gpu' ? 'gpu' : 'cpu'
   setCtx(ui, kind)
@@ -281,10 +307,10 @@ export function machineRoom(v, ui, now) {
   const nRun = mineJobs.filter((j) => j.state === 'RUNNING').length, nWait = mineJobs.filter((j) => j.state === 'PENDING').length
   const jobs = sec('jobs', kind === 'gpu' ? 'Your GPU jobs' : 'Your jobs', '', jobsGantt({ ...v, jobs: mineJobs, recent: mineRecent }, now), '', nRun + nWait ? `${nRun} running, ${nWait} waiting` : 'none running')
   const lim = limitRows(v).filter((r) => (kind === 'gpu') === r.name.startsWith('gpu'))
-  const limits = lim.length ? sec('lim', 'Your limits', '', `<div class="lm">${lim.map((r) => `<div class="lr" title="${esc(limTip(r))}"><span class="ln" translate="no">${esc(r.name)}</span>${bullet(r.cap, r.used, r.can, r.free, limTip(r))}<span class="lv num">${r.used}/${r.cap}</span></div>`).join('')}${legend([['u', 'used'], ['cn', 'can start'], ['tk', 'cluster free']])}</div>`, '', (() => { const near = lim.filter((r) => r.cap > 0 && r.used / r.cap >= 0.8); return near.length ? near.map((r) => `${r.name} ${r.used}/${r.cap}`).join(', ') + ' near' : 'nothing near a limit' })()) : ''
+  const limits = lim.length ? sec('lim', 'Your limits', '', `<div class="lm">${lim.map((r) => `<div class="lr" title="${esc(limTip(r))}"><span class="ln" translate="no">${esc(r.name)}${r.subCap && r.subs / r.subCap >= 0.7 ? `<b class="warn" title="Submitted jobs ${r.subs} of ${r.subCap}">submit ${r.subs}/${r.subCap}</b>` : ''}</span><div class="lb">${bullet(r.cap, r.used, r.can, r.free, limTip(r))}${r.grp != null ? `<div class="gb2" role="img" aria-label="${esc(`group ${r.grpUsed} of ${r.grp} ${r.unit}`)}" title="${esc(`QOS-wide group cap: ${r.grpUsed} of ${r.grp} ${r.unit} in use by everyone`)}"><i style="width:${Math.min(100, (100 * r.grpUsed) / Math.max(1, r.grp))}%"></i><em class="num">group ${r.grpUsed}/${r.grp}</em></div>` : ''}</div><span class="lv num">${r.used}/${r.cap}</span></div>`).join('')}${legend([['u', 'used'], ['cn', 'can start'], ['tk', 'cluster free']])}</div>`, '', (() => { const near = lim.filter((r) => r.cap > 0 && r.used / r.cap >= 0.8); return near.length ? near.map((r) => `${r.name} ${r.used}/${r.cap}`).join(', ') + ' near' : 'nothing near a limit' })()) : ''
   const have = haveSpan(v.trend, now)
   const hourNote = have < 3300 ? `${Math.max(1, Math.round(have / 60))} min so far` : ''
-  const h = hero(v, hr, kind)
+  const h = maintenance(v, now) + hero(v, hr, kind)
   let page, side
   if (kind === 'cpu') {
     const map = sec('map', 'Cores', allNodes.length ? `${freeAll} free` : '', `<div class="nmap">${allNodes.map((n) => nodeBlock(n, v)).join('')}</div>${legend([['c-m', 'yours'], ['c-o1', 'others'], ['c-f', 'free'], ['c-b', 'no memory']])}${classBlock(v)}`, 'Idle cores in partition all')
@@ -293,7 +319,7 @@ export function machineRoom(v, ui, now) {
     const top = v.queue?.cpu_users?.[0]
     const ppl = v.queue ? sec('people', 'People', '', people(v, web ? 8 : 5, 'cpu'), '', top ? `top ${top.u === v.user ? 'you' : top.u} ${top.cores} cores` : 'nobody running') : ''
     const hour = sec('hour', 'Last hour', hourNote, lastHour(v, now, freeAll, 'cpu'), 'The server keeps the last hour while a page or panel is open', `${freeAll} free, you ${v.myCpus} cores`)
-    page = { main: [h, map], mid: [jobs, queue, hour], side: [ppl, limits], order: [jobs, queue, ppl, limits, hour] }
+    page = { main: [h, map], mid: [jobs, queue, hour], side: [ppl, limits, storage(v)], order: [jobs, queue, ppl, limits, hour, storage(v)] }
   } else {
     const canBy = Object.fromEntries((hr?.gpu?.types ?? []).map((t) => [t.label, t.can]))
     const gnote = gpuNodeIdle ? `<div class="gnote" title="The GPU nodes' CPU cores can only be used together with a GPU, so they are not counted in your cores.">GPU nodes: ${gpuNodeIdle} idle CPU cores, usable only with a GPU</div>` : ''
