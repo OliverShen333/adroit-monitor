@@ -1,7 +1,8 @@
 // Pure rendering for the Adroit panel and web page (v0.8 "Machine room"): ViewState + UI state -> HTML string.
 // No DOM access, so it is unit-tested in Node. panel.js / static/app.js morph the result into the page.
-// This file holds the shared numbers (headroom), helpers and chrome; the picture-first body is in viz.js.
+// This file holds the shared numbers (headroom), helpers and chrome; the picture-first bodies are in viz.js (Cluster) and agents-view.js (Agents).
 import { machineRoom } from './viz.js'
+import { agentsView, needsYou } from './agents-view.js'
 export const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 const clamp = (n, a = 0, b = 100) => Math.max(a, Math.min(b, n))
 export const pct = (a, t) => (t > 0 ? clamp(Math.round((100 * a) / t)) : 0)
@@ -91,7 +92,7 @@ export function headroom(v) {
   const cpuAll = L.can.filter((c) => c.kind === 'cpu').map((c) => {
     const free = c.free ?? 0, head = c.head ?? null, grp = c.group_head ?? null
     const free1 = node ? node.best : free  // the number is for a job on one node when node data exists
-    return { ...c, free, head, grp, multi: c.jobs_head === 0 ? 0 : Math.max(0, lo(free, head, grp)), can: c.jobs_head === 0 ? 0 : Math.max(0, lo(free1, head, grp)) }
+    return { ...c, free, head, grp, multi: c.jobs_head === 0 ? 0 : Math.max(0, lo(free, head, grp)), single: c.jobs_head === 0 ? 0 : Math.max(0, lo(free1, head, grp)), can: c.jobs_head === 0 ? 0 : Math.max(0, lo(free, head, grp)) }
   })
   const cb = pickBest(cpuAll)
   const cq = cb ? qmap[cb.qos] : null
@@ -143,7 +144,9 @@ export function askText(u) {
 // ------------------------------------------------------------------ chrome and states
 function header(v, ui, now) {
   const stamp = v.conn === 'live' && v.checkedAt ? ago(v.checkedAt, now) : v.conn === 'live' ? '' : v.conn === 'connecting' ? 'Connecting…' : v.checkedAt ? `Last data ${ago(v.checkedAt, now)}` : 'No data yet'
-  return `<header class="head"><h1>Adroit</h1><span class="ago num" data-t aria-live="off">${esc(stamp)}</span>
+  const agents = ui.view === 'agents', n = needsYou(v)
+  const nav = `<nav class="vsw" aria-label="View"><button data-act="view" data-v="cluster" aria-pressed="${!agents}">Cluster</button><i aria-hidden="true"></i><button data-act="view" data-v="agents" aria-pressed="${agents}">Agents${n ? `<b class="nd" role="img" aria-label="${n} need you" title="${n} need${n === 1 ? 's' : ''} you"></b>` : ''}</button></nav>`
+  return `<header class="head"><h1>Adroit</h1>${nav}<span class="ago num" data-t aria-live="off">${esc(stamp)}</span>
 <button class="icon" data-act="retry" aria-label="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}" title="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}">${I.refresh}</button>
 ${ui.web ? `<button class="icon" data-act="theme" aria-label="Switch to ${ui.isLight ? 'dark' : 'light'} theme" title="Switch theme">${ui.isLight ? I.moon : I.sun}</button>` : `<button class="icon" data-act="settings" aria-label="Settings" aria-pressed="${!!ui.settings}" title="Settings">${I.sliders}</button>`}</header>`
 }
@@ -160,22 +163,32 @@ function notice(v) {
   return ''
 }
 
+/** Version of the dashboard this page or panel talks to, and a check against the latest GitHub tag that runs only when pressed. */
+function versionRow(v, ui) {
+  const u = ui.update
+  return `<div class="ver"><span class="mut">Adroit Monitor ${esc(v.version || '?')}</span><button class="btn sm" data-act="update-check" ${u?.busy ? 'disabled' : ''}>Check for updates</button>${u?.msg ? `<span class="mut" role="status">${esc(u.msg)}${u.url ? ` <a href="${esc(u.url)}" target="_blank" rel="noopener">Release notes</a>` : ''}</span>` : ''}</div>`
+}
+
 function settings(v, ui) {
   if (!ui.settings || ui.web) return ''
   return `<section class="set" data-k="set"><h2>Settings</h2><label><input type="checkbox" data-act="notify" ${v.notify ? 'checked' : ''}> Notify me when a job changes state</label>
 <div class="tok"><input type="password" id="tok" name="dashboard-token" placeholder="${v.hasToken ? 'Token saved. Paste to replace…' : 'Dashboard token…'}" aria-label="Dashboard token" autocomplete="off" spellcheck="false"><button class="btn" data-act="token">Save token</button></div>
+<div class="alerts"><label>Alert when an agent uses more than <select data-act="alert-ram" aria-label="RAM alert">${[0, 1024, 2048, 4096, 8192].concat([v.alerts?.ramMb]).filter((x, i, a) => x != null && a.indexOf(x) === i).sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === (v.alerts?.ramMb ?? 2048) ? 'selected' : ''}>${m ? `${m} MB` : 'Off'}</option>`).join('')}</select></label>
+<label>Alert when an agent waits for you longer than <select data-act="alert-wait" aria-label="Waiting alert">${[0, 5, 10, 20, 30].concat([v.alerts?.waitMin]).filter((x, i, a) => x != null && a.indexOf(x) === i).sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === (v.alerts?.waitMin ?? 10) ? 'selected' : ''}>${m ? `${m} min` : 'Off'}</option>`).join('')}</select></label></div>
+${versionRow(v, ui)}
 <p class="note">SSH host, user, port, key file and Duo options are in Settings, Adroit Monitor.</p></section>`
 }
 
 function footer(v, ui) {
   if (!ui.web) return ''
-  return `<footer class="foot"><span class="note">${esc(v.tunnel || '')}</span><a class="note" href="classic">Classic view with finished-job stats</a></footer>`
+  return `<footer class="foot"><span class="note">${esc(v.tunnel || '')}</span>${versionRow(v, ui)}<a class="note" href="classic">Classic view with finished-job stats</a></footer>`
 }
 
 export function render(v, ui, now = Date.now()) {
   if (!v) return `<div class="boot">Connecting…</div>`
   const hasData = !!(v.limits || v.cluster || v.jobs.length)
   const stale = v.conn !== 'live' && v.conn !== 'connecting'
-  const body = hasData || v.conn === 'live' ? `<div class="wrap ${stale ? 'stale' : ''}" data-k="wrap">${machineRoom(v, ui, now)}</div>` : ''
+  const page = ui.view === 'agents' ? agentsView(v, ui, now) : machineRoom(v, ui, now)
+  const body = hasData || v.conn === 'live' || (ui.view === 'agents' && (v.agents || v.bots)) ? `<div class="wrap ${stale ? 'stale' : ''}" data-k="wrap">${page}</div>` : ''
   return `${header(v, ui, now)}${settings(v, ui)}${notice(v)}${body}${footer(v, ui)}`
 }

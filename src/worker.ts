@@ -7,12 +7,12 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ASKPASS_CMD, ASKPASS_SH } from './askpassScript'
-import { describe, JobWatch, Monitor, statusText } from './model'
+import { AgentWatch, describe, JobWatch, Monitor, statusText } from './model'
 import type { Conn, ViewState } from './protocol'
 import { HttpTransport, TunnelTransport, type Sink, type Transport } from './transports'
 
 const DEFAULTS: Record<string, any> = {
-  transport: 'auto', url: 'http://127.0.0.1:8620', sshHost: 'adroit.princeton.edu', sshUser: 'xs3425', tunnelPort: 8620, sshIdentity: '', autoDuo: true, duoGapMin: 10, duoAnswer: 'push', notify: true
+  transport: 'auto', url: 'http://127.0.0.1:8620', sshHost: 'adroit.princeton.edu', sshUser: 'xs3425', tunnelPort: 8620, sshIdentity: '', autoDuo: true, duoGapMin: 10, duoAnswer: 'push', notify: true, ramAlertMb: 2048, waitAlertMin: 10
 }
 const TOKEN_KEY = 'dashboard-token'
 
@@ -50,6 +50,8 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   const mon = new Monitor()
   let tunnelInfo = ''
   const watch = new JobWatch()
+  const agentWatch = new AgentWatch()
+  let alerts = { ramMb: 2048, waitMin: 10 }
   let conn: Conn = 'connecting'
   let error = ''
   let transportName = ''
@@ -62,7 +64,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   const setting = async (key: string): Promise<any> => {
     try { const v = await orca.settings.get(key); return v === undefined || v === null ? DEFAULTS[key] : v } catch { return DEFAULTS[key] }
   }
-  const view = (): ViewState => mon.view({ conn, transport: transportName, error, notify, hasToken, tunnel: tunnelInfo })
+  const view = (): ViewState => mon.view({ conn, transport: transportName, error, notify, hasToken, tunnel: tunnelInfo, alerts })
 
   async function publish(): Promise<void> {
     const v = view()
@@ -79,7 +81,11 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   async function notifyEvents(): Promise<void> {
     const events = watch.update(mon)
     if (events.length) await orca.storage.set('jobs', watch.export() as any)
+    const agentAlerts = agentWatch.update(mon.data.agents, alerts)
     if (!notify) return
+    for (const a of agentAlerts) {
+      try { await orca.host.call('notifications.show', { title: a.title, body: a.body }) } catch (err: any) { orca.log('notify: ' + err?.message) }
+    }
     for (const e of events) {
       const d = describe(e)
       try { await orca.host.call('notifications.show', { title: d.title, body: d.body }) } catch (err: any) { orca.log('notify: ' + err?.message) }
@@ -112,6 +118,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     transport = null
     conn = 'connecting'; error = ''; tunnelInfo = ''
     notify = (await setting('notify')) !== false
+    alerts = { ramMb: Number(await setting('ramAlertMb')), waitMin: Number(await setting('waitAlertMin')) }
     hasToken = !!(await orca.secrets.get(TOKEN_KEY).catch(() => null))
     transportName = await pickTransport()
     if (transportName !== 'http') {
@@ -150,12 +157,40 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     await publish()
     return { ok: true }
   })
+  orca.panels.handle('alerts.set', async (p: { ramMb?: number; waitMin?: number }) => {
+    if (typeof p.ramMb === 'number') { alerts.ramMb = Math.max(0, Math.round(p.ramMb)); await orca.settings.set('ramAlertMb', alerts.ramMb) }
+    if (typeof p.waitMin === 'number') { alerts.waitMin = Math.max(0, Math.round(p.waitMin)); await orca.settings.set('waitAlertMin', alerts.waitMin) }
+    await publish()
+    return { ok: true }
+  })
+  /** POST to the dashboard (close, quit, update check) through the same address and token the data feed uses. */
+  async function dashPost(path: string, body: unknown): Promise<any> {
+    const base = transportName === 'http' ? String(await setting('url')) : `http://127.0.0.1:${Number(await setting('tunnelPort')) || 8620}`
+    const token = await orca.secrets.get(TOKEN_KEY).catch(() => null)
+    const payload = JSON.stringify(body ?? {})
+    return new Promise((resolve) => {
+      try {
+        const r = request(base.replace(/\/$/, '') + path, { method: 'POST', timeout: 20000, headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), ...(token ? { Authorization: 'Bearer ' + token } : {}) } }, (res: any) => {
+          let data = ''
+          res.on('data', (c: any) => { data += c })
+          res.on('end', () => { try { resolve({ status: res.statusCode, ...JSON.parse(data) }) } catch { resolve({ status: res.statusCode, error: 'bad answer from the dashboard' }) } })
+        })
+        r.on('error', (e: any) => resolve({ status: 0, error: e?.message ?? 'cannot reach the dashboard' }))
+        r.on('timeout', () => { r.destroy(); resolve({ status: 0, error: 'the dashboard did not answer' }) })
+        r.end(payload)
+      } catch (e: any) { resolve({ status: 0, error: e?.message ?? 'request failed' }) }
+    })
+  }
+  orca.panels.handle('agents.close', async (p: { ids: string[]; nonce?: string }) => dashPost('/api/agents/close', p))
+  orca.panels.handle('agents.quit', async (p: { pid: number; nonce?: string }) => dashPost('/api/agents/quit', p))
+  orca.panels.handle('update.check', async () => dashPost('/api/update-check', {}))
   orca.commands.register('reconnect', async () => { await reconnect(); return 'Reconnecting…' })
   // Only connection settings restart the transport (a Duo push is sent on every new tunnel); the rest is read when needed.
   const RESTART_KEYS = new Set(['transport', 'url', 'sshHost', 'sshUser', 'tunnelPort', 'sshIdentity'])
   orca.settings.onDidChange(({ key }: { key: string }) => {
     if (RESTART_KEYS.has(key)) void restart()
     else if (key === 'notify') void setting('notify').then((v) => { notify = v !== false; return publish() })
+    else if (key === 'ramAlertMb' || key === 'waitAlertMin') void Promise.all([setting('ramAlertMb'), setting('waitAlertMin')]).then(([r, m]) => { alerts = { ramMb: Number(r), waitMin: Number(m) }; return publish() })
   })
 
   // Quiet feed (no tick for 25 s while "live") counts as offline.

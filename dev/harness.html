@@ -14,12 +14,12 @@ import { scenario } from '/plugin/dev/mock.js'
 const q = new URLSearchParams(location.search)
 const theme = q.get('theme') || 'dark'
 document.documentElement.classList.add(theme)
-try { localStorage.setItem('adroit-ui', JSON.stringify({ theme })) } catch {}
+try { localStorage.setItem('adroit-ui', JSON.stringify({ theme, view: q.get('view') || 'cluster' })) } catch {}
 const state = scenario(q.get('state') || 'live2')
 window.orca = { on() {}, plugin: { request: async (m) => (m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
 </script>
 <script type="module" src="/plugin/src/panel/panel.js"></script>
 <script type="module">
 const q = new URLSearchParams(location.search)
-setTimeout(() => { if (q.get('settings')) document.querySelector('[data-act=settings]')?.click(); if (q.get('open')) document.querySelectorAll('details').forEach((d) => (d.open = true)) }, 0)
+setTimeout(() => { if (q.get('debug')) document.head.insertAdjacentHTML('beforeend', '<style>.ag *{outline:1px solid #f0f}</style>'); if (q.get('settings')) document.querySelector('[data-act=settings]')?.click(); if (q.get('open')) document.querySelectorAll('details').forEach((d) => (d.open = true)) }, 0)
 </script></body></html>

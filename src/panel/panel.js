@@ -2,14 +2,15 @@
 // so the orange segment eases), handles clicks. All markup comes from render.js.
 import { render } from './render.js'
 import { patch, setPainted } from './morph.js'
+import { agentAct } from './agents-actions.js'
 
 const root = document.getElementById('app')
 let state = null
-const ui = { settings: false, isLight: false, theme: null }
+const ui = { settings: false, isLight: false, theme: null, view: 'cluster', filter: null, armed: null, msg: '', update: null }
 
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch { /* private window */ } } }
 try { Object.assign(ui, JSON.parse(store.get('adroit-ui') || '{}')) } catch { /* ignore */ }
-const saveUi = () => store.set('adroit-ui', JSON.stringify({ theme: ui.theme }))
+const saveUi = () => store.set('adroit-ui', JSON.stringify({ theme: ui.theme, view: ui.view }))
 
 function applyTheme() {
   const el = document.documentElement
@@ -23,11 +24,15 @@ function paint() {
   setPainted(!!state)
 }
 
+/** Close / quit / update check go through the worker, which POSTs to the dashboard with the saved token. */
+const call = (kind, body) => orca.plugin.request(kind === 'update' ? 'update.check' : 'agents.' + kind, body).catch((e) => ({ error: String(e?.message ?? e) }))
+
 // ---- events -------------------------------------------------------------------
 root.addEventListener('click', async (e) => {
   const b = e.target instanceof Element ? e.target.closest('[data-act]') : null
   if (!b || b.disabled) return
   const act = b.dataset.act
+  if (await agentAct(ui, act, b, call, paint)) { saveUi(); paint(); return }
   if (act === 'settings') ui.settings = !ui.settings
   else if (act === 'theme') { ui.theme = ui.isLight ? 'dark' : 'light'; applyTheme() }
   else if (act === 'retry') { try { state = await orca.plugin.request('retry') } catch { /* worker restarting */ } }
@@ -40,6 +45,8 @@ root.addEventListener('click', async (e) => {
 root.addEventListener('change', (e) => {
   const t = e.target
   if (t instanceof HTMLInputElement && t.dataset.act === 'notify') void orca.plugin.request('notify.set', { on: t.checked })
+  if (t instanceof HTMLSelectElement && t.dataset.act === 'alert-ram') void orca.plugin.request('alerts.set', { ramMb: Number(t.value) })
+  if (t instanceof HTMLSelectElement && t.dataset.act === 'alert-wait') void orca.plugin.request('alerts.set', { waitMin: Number(t.value) })
 })
 
 // ---- data -----------------------------------------------------------------------

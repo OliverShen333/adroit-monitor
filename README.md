@@ -3,19 +3,23 @@
 Right-sidebar panel (`gauge` icon), status bar item (`Adroit: 1 running · 0 pending`) and desktop notifications for
 my Slurm jobs on Princeton Adroit, fed by the `adroit-monitor` dashboard (`../server.py`, 127.0.0.1:8620 on the login node).
 
-## What it shows (v0.8 "Machine room")
-Pictures first; text is labels, one number per chart, and hover tooltips (design notes: `dev/design-0.8.md`; font: IBM Plex Sans, bundled in `src/panel/fonts/`, OFL).
+## What it shows (v0.9)
+Two views, switched at the top with plain text buttons: **Cluster** (the Slurm "machine room", below) and **Agents** (the Orca sessions on the login node, further down). Pictures first; text is labels, one number per chart and hover tooltips
+(design notes: `dev/design-0.8.md`, `dev/design-0.9.md`; font IBM Plex Sans, bundled in `src/panel/fonts/`, OFL). Colours: orange = mine / needs you; the cluster uses a small validated palette, blue = running, amber = waiting, aqua = free.
 
-* **Two numbers**: the biggest CPU job (cores on one node) and the number of GPUs you can start now, each over a bar of your limit (used, can start, cluster-free tick).
-* **Cores**: partition all as one cell per core per node (yours orange, others grey, free outline, idle-but-no-memory hatched); the node that fits your biggest job is outlined.
-  Below, the GPU nodes' cores ("GPU jobs only") and a muted "class (rules unconfirmed)" bar that is never counted in your numbers. Hover a node for free cores, free memory and who runs on it.
-* **GPUs**: one tile per GPU by type (yours orange, busy grey, free outline, outlined orange when your limits allow it), waiting-jobs badge per type; hover a busy tile for the user and the time left.
-* **Your jobs**: timeline of elapsed vs time limit with a now line, waiting jobs dashed from Slurm's estimated start, and a strip of jobs finished in the last 24 h (never lists running jobs).
-* **Queue**, **People** (cores running per user with you highlighted, jobs waiting per user), **Your limits** (bullet per QOS; tooltips mark time bands as observed, not published), **Last hour**
-  (free cores in partition all, waiting jobs, busy GPUs, your cores) from the server's ring buffer.
+### Cluster
+* **Two numbers**: the cores you can use now (the smaller of the idle cores in partition all and what is left on your best QOS cap; a single job still fits one node, shown in the node's hover) and the GPUs you can start.
+* **Cores**: partition all as one cell per core per node (yours orange, others blue, free aqua outline, idle-but-no-memory hatched), plus a muted "class (rules unconfirmed)" bar that is never counted.
+* **GPUs**: one tile per GPU by type (yours orange, busy blue, free outline, outlined orange when your limits allow it), waiting badge per type, hover a busy tile for the user and time left; one line says how many idle CPU cores the GPU nodes have (usable only with a GPU).
+* **Your jobs**: timeline of elapsed vs limit; each row shows core cells, "1.4 of 2 cores busy" (live from `sstat`, every 15 s), GPUs and memory; waiting jobs dashed from Slurm's estimate with what they ask for; "N jobs finished in the last 24 h", each labelled.
+* **Queue**: one bar per resource in cores or GPUs: running (blue), waiting (amber; hatched = blocked by its own limit or a dependency, solid = ahead of a new job) and free (aqua); held jobs only in the tooltip. **People**, **Your limits**, **Last hour** (from the server ring buffer).
 
-Only the orange segments of the bullets move (they ease; reduced motion turns that off). The last hour comes from the server (`trend` section of the snapshot, 30 s points, kept in memory and in `~/.local/state/adroit-monitor/trend.json`),
-so panel and page show it on first load. Capabilities: `storage:own`, `settings:own`, `secrets:own`, `notifications:show`.
+### Agents
+* **Login node**: 16 core cells (your cgroup cap) coloured by who uses them (needs you orange, working blue, other sessions, outside Orca, everything else) and the memory bar of your cgroup against its limit (80 % mark), with the last hour of agent RAM and CPU.
+* **Sessions** by bot Home first (chats, workers, items that need you, automations with their next run), then by project: state glyph, age in that state, RAM, a tiny RAM sparkline; needs-you first; filter by state. Press a row for messages, tokens, context, the tool running now, subagents, busiest processes.
+* **Outside Orca**: agent CLIs of yours that no Orca session owns, with age and RAM, and **Quit** (SIGTERM). **Close** (finished terminal agents) and Quit both need a second press; the server enforces it with a one-time nonce and the panel shows exactly what will close.
+* **Status bar** `Adroit: 1 running · 0 pending · 2 agents 1.3 GB` (amber when an agent needs you or your memory is above 80 %, red over the RAM alert). Notifications: a session over the RAM limit (default 2048 MB), an agent waiting for you longer than N minutes (default 10), your cgroup above 80 %. Both limits are in the panel's settings (0 = off). The settings also show the version and **Check for updates** (asks GitHub's tags only when pressed).
+* Limits of what Orca 1.4.292 offers on this host: no CLI command closes a chat (only terminal agents close), and Codex/Antigravity transcripts are not read, so tokens, tool and subagents exist for Claude sessions only.
 
 ## Data path (runs on the desktop, data lives on adroit)
 Orca plugin workers run on the desktop, so the worker picks:

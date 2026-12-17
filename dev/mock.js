@@ -24,13 +24,15 @@ function limits(o = {}) {
       gcan('gpu-test', null, 0, free), gcan('gpu-short', 4, (o.gpuShort ?? gpuUse).gpus ?? 0, free), gcan('gpu-medium', 2, 0, free), gcan('gpu-long', 2, 0, free)],
     blocked: o.blocked ?? [] }
 }
+const seg = ([n, u] = [0, 0]) => ({ n, u })
+const row = (key, kind, run, wait, limit, dep, other, held, susp) => ({ key, kind, unit: kind === 'cpu' ? 'cores' : 'GPUs', run: seg(run), wait: seg(wait), limit: seg(limit), dep: seg(dep), other: seg(other), held: seg(held), susp: seg(susp) })
 const QUEUE = {
-  rows: [{ key: 'CPU', kind: 'cpu', running: 83, waiting: 30, held: 22 }, { key: 'A100', kind: 'gpu', running: 4, waiting: 2, held: 8 }, { key: 'MIG 3g.20gb', kind: 'gpu', running: 5, waiting: 7, held: 27 }, { key: 'A40', kind: 'gpu', running: 2, waiting: 0, held: 0 }, { key: 'GPU', kind: 'gpu', running: 0, waiting: 31, held: 3 }],
+  rows: [row('CPU', 'cpu', [78, 350], [1, 1], [12, 149], [8, 157], [0, 0], [22, 269], [3, 24]), row('A100', 'gpu', [4, 4], [2, 2], [0, 0], [0, 0], [0, 0], [8, 8]), row('MIG 3g.20gb', 'gpu', [5, 5], [7, 7], [1, 1], [0, 0], [0, 0], [27, 27]), row('A40', 'gpu', [2, 2], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]), row('GPU', 'gpu', [0, 0], [31, 41], [3, 3], [0, 0], [0, 0], [3, 3])],
   why: { priority: 25, nodes: 1, limit: 25, dependency: 19, other: 0, held: 60 }, running: 94, waiting: 70, held: 60, ahead: { cpu: 0, gpu: 26 }, all_users: 17, cpu_users: [['user03', 80, 10], ['user09', 80, 3], ['user04', 65, 44], ['user11', 32, 2], ['user12', 32, 1], ['user13', 32, 2], ['user14', 16, 1], ['user15', 8, 8], ['xs3425', 2, 1]].map(([u, cores, jobs]) => ({ u, cores, jobs })),
   users: [['user01', 14, 0, 4, 16, 1800, 'GPU'], ['user02', 7, 7, 1, 4, 14100, 'MIG 3g.20gb'], ['user03', 7, 0, 0, 1, 900, ''], ['user04', 7, 1, 0, 1, 14340, ''], ['user05', 5, 0, 1, 4, 14400, 'GPU'], ['user06', 4, 0, 1, 6, 43200, 'GPU'], ['user07', 4, 0, 0, 8, 1800, ''], ['user08', 3, 0, 1, 4, 86400, 'A100']].map(([u, jobs, held, gpus, cpus, limit_s, res]) => ({ u, jobs, held, gpus, cpus, limit_s, res })),
   mine: [{ id: '412077', kind: 'gpu', res: 'MIG 3g.20gb', why: 'priority', pos: 9, of: 26 }]
 }
-const J = (id, name, state, o = {}) => ({ id, name, state, reason: state === 'PENDING' ? 'Priority' : '', partition: 'gpu', gpus: 1, startMs: state === 'RUNNING' ? now - 52 * 60000 : null, usedPct: null, limit: '4:00:00', qos: 'gpu-short', cpus: 4, mem: '32G', flash: false, estAt: null, ...o })
+const J = (id, name, state, o = {}) => ({ id, name, state, reason: state === 'PENDING' ? 'Priority' : '', partition: 'gpu', gpus: 1, startMs: state === 'RUNNING' ? now - 52 * 60000 : null, usedPct: null, limit: '4:00:00', qos: 'gpu-short', cpus: 4, mem: '32G', flash: false, estAt: null, cpuBusy: state === 'RUNNING' ? 3.1 : undefined, memUsedMb: state === 'RUNNING' ? 9400 : undefined, ...o })
 const GPUS = [{ label: 'A100', free: 0, used: 4, total: 4, queue: 3, flash: false, holders: [{ u: 'user01', g: 2, rem: 3240 }, { u: 'user06', g: 1, rem: 4920 }, { u: 'user05', g: 1, rem: 15360 }] },
   { label: 'MIG 3g.20gb', free: 1, used: 7, total: 8, queue: 2, flash: false, holders: [{ u: 'user02', g: 4, rem: 1620 }, { u: 'xs3425', g: 1, rem: 11100 }, { u: 'user07', g: 2, rem: 10020 }] },
   { label: 'A40', free: 0, used: 2, total: 2, queue: 0, flash: false, holders: [{ u: 'user08', g: 1, rem: 18780 }, { u: 'user03', g: 1, rem: 42180 }] }]
@@ -51,10 +53,38 @@ function mockUsers(name, alloc) {
   return me ? [['xs3425', me, 0], ...l] : l
 }
 const CLUSTER = { nodes: 19, down: 1, cpuAlloc: 313, cpuTotal: 1152, memAlloc: 2200000, memTotal: 10000000, gpuUsed: 13, gpuTotal: 14, load: 204, buckets: { idle: 10, mixed: 8, down: 1 } }
+
+// ---- Agents view mock (invented names; shapes from src/protocol.ts AgentsView / BotsView)
+const MB = 1048576, GB = 1073741824
+const S = (id, o) => ({ kind: 'chat', state: 'done', vs: 'done', since: now - 600e3, wt: 'x', ws: '', title: '', last: '', home: false, ram: 0, cpu: 0, pid: null, spark: [], ...o, id })
+const spark = (base, amp) => Array.from({ length: 40 }, (_, i) => Math.round(base + amp * Math.sin(i / 5) + i * (amp / 30)))
+function agentsMock(over = {}) {
+  const sessions = [
+    S('s-quant', { agent: 'claude', state: 'waiting', vs: 'needs', since: now - 14 * 60e3, ws: 'Quant partner', home: true, title: 'Spread study', last: 'Which of the two cost models should I use for the funding-rate leg?', ram: 262 * MB, cpu: 0.01, pid: 11, age: 7800, procs: 3, spark: spark(240, 20), tokens: { i: 7.8e6, c: 8.4e8, o: 2.2e6, ctx: 101e3 }, msgs: 3867, top: [{ pid: 12, name: 'claude', cmd: 'claude --resume', ram: 260 * MB, cpu: 0 }] }),
+    S('s-study', { agent: 'claude', state: 'working', vs: 'working', since: now - 4 * 60e3, ws: 'Study helper', home: true, title: 'Lecture 4 notes', last: 'Reading the slides and building the summary table.', ram: 482 * MB, cpu: 0.31, pid: 21, age: 4200, procs: 5, spark: spark(300, 120), tokens: { i: 7.6e5, c: 4.3e7, o: 1.5e5, ctx: 155e3 }, msgs: 323, tool: 'Bash python3 clean.py lecture4.pptx', subs: [{ name: 'Extract figures from slides 12-30', since: now / 1000 - 90 }], model: 'claude-opus-5-5', top: [{ pid: 22, name: 'python3', cmd: 'python3 clean.py lecture4.pptx', ram: 180 * MB, cpu: 0.28 }, { pid: 23, name: 'claude', cmd: 'claude --resume', ram: 300 * MB, cpu: 0.03 }] }),
+    S('s-study2', { agent: 'claude', vs: 'done', since: now - 50 * 60e3, ws: 'Study helper', home: true, title: 'Exam review', ram: 0 }),
+    S('s-adv', { agent: 'antigravity', vs: 'idle', since: now - 30 * 3600e3, ws: 'Advisor', home: true, title: 'Advisor' }),
+    S('s-w1', { agent: 'claude', state: 'working', vs: 'working', since: now - 2 * 60e3, ws: 'Slurm dashboard', repo: 'adroit-monitor', title: 'v0.9: Agents view', last: 'Building the login node block.', ram: 521 * MB, cpu: 0.22, pid: 31, age: 1160, procs: 5, spark: spark(420, 80), tokens: { i: 3.9e5, c: 3.2e7, o: 1.9e5, ctx: 418e3 }, msgs: 138, tool: 'Edit viz.js', model: 'claude-sonnet-5-5', top: [{ pid: 32, name: 'node', cmd: 'node --test', ram: 120 * MB, cpu: 0.2 }] }),
+    S('s-p1', { agent: 'codex', vs: 'needs', state: 'blocked', since: now - 25 * 60e3, ws: 'Appendix check', repo: 'paper', title: 'Check appendix consistency', last: 'Waiting for approval to edit the tables.', ram: 300 * MB, cpu: 0, spark: spark(280, 15) }),
+    ...Array.from({ length: 5 }, (_, i) => S('s-pd' + i, { agent: i % 2 ? 'codex' : 'claude', vs: i > 2 ? 'idle' : 'done', since: now - (3 + i * 9) * 3600e3, ws: 'Paper review', repo: 'paper', title: ['Reference list check', 'Fix copies', 'Audit scripts', 'Diag compare', 'Data verify'][i] }))
+  ]
+  const outside = [{ pid: 4242, start: Math.floor(now / 1000) - 28 * 86400, name: 'codex', cmd: '/home/user/.codex/packages/app-server-daemon/bin/codex app-server daemon', age: 28 * 86400, ram: 274 * MB, cpu: 0, procs: 2, spark: spark(270, 4) }]
+  const ram_by = { needs: 262 * MB, working: 1003 * MB, sessions: 0, outside: 274 * MB }
+  return { at: now / 1000, error: '', idle_hours: 2, host: { mem_total: 376 * GB, mem_avail: 338 * GB, cores: 32, load1: 1.4 }, cg: { mem_max: 188 * GB, mem_cur: 20 * GB, ws: 11.8 * GB, anon: 1.9 * GB, file: 9.6 * GB, cpu_cap: 16, cpu_used: 1.4 },
+    sessions, outside, ram_by, cpu_by: { needs: 0.01, working: 0.53, sessions: 0, outside: 0, other: 0.86 }, total: { ram: 1539 * MB, cpu: 0.54 }, ...over }
+}
+const BOTS = { at: now / 1000, errors: [], bots: [
+  { id: 'b1', name: 'Quant partner', agent: 'claude', paused: false, chats_n: 29, chats: [{ id: 's-quant', title: 'Spread study', at: now - 14 * 60e3, asked: 'ok', said: 'Which of the two cost models?', home: true }, { id: 'c-old', title: 'Funding-rate data', at: now - 20 * 3600e3, asked: 'pull the data', said: 'done', home: false }], work: [], work_done: 99, items: [], item_counts: { done: 138 }, automations: [{ id: 'a1', name: 'Home quota monitor', next: now + 3 * 60e3, on: true, rrule: '*/5 * * * *' }] },
+  { id: 'b2', name: 'Study helper', agent: 'claude', paused: false, chats_n: 5, chats: [{ id: 's-study', title: 'Lecture 4 notes', at: now - 4 * 60e3, asked: 'summarise', said: 'reading', home: true }, { id: 's-study2', title: 'Exam review', at: now - 50 * 60e3, asked: 'quiz me', said: 'here', home: false }], work: [{ id: 'w1', title: 'v0.9: Agents view and bot homes', state: 'working', at: now - 20 * 60e3, agent: 'claude', ws: 'Slurm dashboard' }], work_done: 5, items: [{ n: 187, title: 'Adroit monitor sidebar plugin', status: 'in_progress' }, { n: 190, title: 'Pick a layout for the Agents tab', status: 'needs_you' }], item_counts: { needs_you: 1, in_progress: 1, done: 5 }, automations: [] },
+  { id: 'b3', name: 'Advisor', agent: 'antigravity', paused: false, chats_n: 1, chats: [{ id: 's-adv', title: 'Advisor', at: now - 30 * 3600e3, asked: '', said: '', home: true }], work: [], work_done: 0, items: [], item_counts: {}, automations: [] }] }
+function agtrendMock() {
+  const n = 120, w = (a, b, p) => Array.from({ length: n }, (_, i) => Math.max(0, Math.round((a + b * Math.sin(i / p)) * 10) / 10))
+  return { step: 30, t: Array.from({ length: n }, (_, i) => Math.floor(now / 1000) - (n - 1 - i) * 30), ag_ram: w(1400, 260, 13), cg_ws: w(11500, 800, 17), ag_cpu: w(0.5, 0.4, 9), cg_cpu: w(1.4, 0.5, 11) }
+}
 export function scenario(name) {
   const base = { conn: 'live', transport: 'tunnel', error: '', user: 'xs3425', running: 1, pending: 1, jobs: [J('412001', 'train-resnet-ablation', 'RUNNING', { usedPct: 22 }), J('412077', 'eval-sweep', 'PENDING', { qos: 'gpu-medium', limit: '12:00:00', reason: 'Priority', estAt: now + 135 * 60000 })], gpus: GPUS, parts: PARTS, nodeList: NODES, cluster: CLUSTER,
     checkedAt: now - 2000, lastChangeAt: now - 30000, notify: true, hasToken: true, tunnel: 'tunnel · Duo ok', myCpus: 4, myGpus: 1,
-    queue: QUEUE, limits: limits({ blocked: [] }), trend: trend(), recent: RECENT }
+    queue: QUEUE, limits: limits({ blocked: [] }), trend: trend(), recent: RECENT, agents: agentsMock(), bots: BOTS, agtrend: agtrendMock(), version: '0.9.0', alerts: { ramMb: 2048, waitMin: 10 } }
   if (name === 'gpufull') return { ...base, cluster: { ...CLUSTER, gpuUsed: 14 }, gpus: GPUS.map((g) => ({ ...g, free: 0, used: g.total, holders: g.holders.filter((h) => h.u !== 'xs3425').concat(g.label === 'MIG 3g.20gb' ? [{ u: 'user09', g: 1, rem: 600 }] : []) })), nodeList: NODES.map((n) => ({ ...n, users: n.users.filter((u) => u[0] !== 'xs3425'), gpus: n.gpus.replace(/ \d+\/(\d+)$/, ' $1/$1') })), parts: PARTS.map((p) => (p.name === 'gpu' ? { ...p, gpuUsed: 14 } : p)), jobs: [], running: 0, pending: 0, myCpus: 0, myGpus: 0, queue: { ...QUEUE, mine: [] }, limits: limits({ gpuUse: {}, mediumUse: { cpus: 0 }, free: [0, 0, 0] }) }
   if (name === 'nojobs') return { ...base, running: 0, pending: 0, jobs: [], myCpus: 0, myGpus: 0, queue: { ...QUEUE, mine: [] }, limits: limits({ gpuUse: {}, mediumUse: { cpus: 0 }, blocked: [], free: [2, 3, 0] }) }
   if (name === 'duo') return { ...base, conn: 'duo', error: 'Waiting for Duo approval…', tunnel: 'waiting for Duo', checkedAt: null, jobs: [], running: 0, pending: 0, cluster: null, limits: null, parts: [], gpus: [], nodeList: [], myCpus: 0, myGpus: 0 }

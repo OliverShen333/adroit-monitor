@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "adroit-monitor",
   "name": "Adroit Monitor",
-  "version": "0.8.0",
-  "description": "Live Slurm status for Princeton Adroit: my QOS limits and what I can start now, my jobs, GPUs and cluster load in the right sidebar, with a status bar item and job notifications.",
+  "version": "0.9.0",
+  "description": "Live Slurm status for Princeton Adroit (what I can use now, my jobs, the queue, GPUs) and the Orca agents on the login node (sessions, RAM and CPU, bots and their Homes), in the right sidebar, with a status bar item and notifications for jobs and agents.",
   "engines": {
     "orca": ">=1.4.291"
   },
@@ -117,6 +117,24 @@
         "title": "Notify on my job state changes",
         "type": "boolean",
         "default": true
+      },
+      {
+        "key": "ramAlertMb",
+        "title": "Alert when an agent session uses more than (MB)",
+        "description": "0 turns it off. Fires once per session and re-arms below 90 % of the limit.",
+        "type": "integer",
+        "default": 2048,
+        "minimum": 0,
+        "maximum": 1048576
+      },
+      {
+        "key": "waitAlertMin",
+        "title": "Alert when an agent waits for you longer than (minutes)",
+        "description": "0 turns it off. Fires once per wait.",
+        "type": "integer",
+        "default": 10,
+        "minimum": 0,
+        "maximum": 1440
       }
     ]
   },

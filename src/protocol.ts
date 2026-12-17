@@ -19,6 +19,9 @@ export interface JobView {
   flash: boolean
   /** Slurm's estimated start (epoch ms, from squeue --start), null when unknown. */
   estAt: number | null
+  /** Live use of a running job from sstat: cores busy (null until two samples exist) and the largest step's memory in MB. Absent for waiting jobs. */
+  cpuBusy?: number | null
+  memUsedMb?: number | null
 }
 /** One running GPU job on a type: owner, GPUs it holds, seconds left of its time limit. */
 export interface GpuHolder { u: string; g: number; rem: number }
@@ -44,7 +47,8 @@ export interface TrendData { step: number; t: number[]; free: number[]; wait: nu
 export interface RecentJob { id: string; name: string; state: string; elapsedS: number; endMs: number; cpus: number; gpus: number }
 
 export interface QueueView {
-  rows: { key: string; kind: 'cpu' | 'gpu'; running: number; waiting: number; held: number }[]
+  /** One row per resource, measured in that resource (cores or GPUs); n = jobs. wait competes with a new job, limit/dep/other are blocked, run includes suspended (susp). */
+  rows: ({ key: string; kind: 'cpu' | 'gpu'; unit: 'cores' | 'GPUs' } & Record<'run' | 'wait' | 'limit' | 'dep' | 'other' | 'held' | 'susp', { n: number; u: number }>)[]
   why: Record<'priority' | 'nodes' | 'limit' | 'dependency' | 'other' | 'held', number>
   users: { u: string; jobs: number; held: number; gpus: number; cpus: number; limit_s: number; res: string }[]
   /** Jobs that could start before a new job: waiting only for priority or free nodes. */
@@ -78,6 +82,37 @@ export interface LimitsView {
   fairshare: { value: number; account: string } | null
 }
 
+/** One Orca session (chat or terminal agent) on the login node, from `orca agent list` plus /proc. vs: working | needs (waiting for the owner) | done | idle (done and quiet). */
+export interface AgentSession {
+  id: string; kind: string; agent: string; state: string; vs: 'working' | 'needs' | 'done' | 'idle'; since: number | null; wt: string; ws: string; repo?: string; title: string; last: string; home: boolean
+  ram: number; cpu: number; pid: number | null; procs?: number; age?: number; spark: number[]
+  top?: { pid: number; name: string; cmd: string; ram: number; cpu: number }[]
+  tokens?: { i: number; c: number; o: number; ctx: number }; msgs?: number; tool?: string | null; subs?: { name: string; since: number }[]; model?: string; first?: number | null
+}
+export interface OutsideAgent { pid: number; start: number; name: string; cmd: string; age: number; ram: number; cpu: number; procs: number; spark: number[] }
+export interface AgentsView {
+  at: number; error: string; idle_hours: number
+  host: { mem_total: number; mem_avail: number; cores: number; load1: number }
+  cg: { mem_max: number | null; mem_cur: number | null; ws: number | null; anon: number | null; file: number | null; cpu_cap: number | null; cpu_used: number | null }
+  sessions: AgentSession[]; outside: OutsideAgent[]
+  ram_by: Record<'needs' | 'working' | 'sessions' | 'outside', number>
+  cpu_by: Record<'needs' | 'working' | 'sessions' | 'outside' | 'other', number>
+  total: { ram: number; cpu: number }
+}
+/** A bot (its Home) with its chats, workers, open items and automations (from the `orca bot` and `orca automations` CLI). */
+export interface BotView {
+  id: string; name: string; agent: string; paused: boolean; chats_n: number
+  chats: { id: string; title: string | null; at: number | null; asked: string; said: string; home: boolean }[]
+  work: { id: string; title: string; state: string; at: number | null; agent: string; ws: string }[]; work_done: number
+  items: { n: number; title: string; status: string }[]; item_counts: Record<string, number>
+  automations: { id: string; name: string; next: number | null; on: boolean; rrule: string }[]
+}
+export interface BotsView { at: number; bots: BotView[]; errors: string[] }
+/** Last hour of the agents' numbers (30 s points): their RAM and CPU, and the user's cgroup working set (both in MB) and CPU cores. */
+export interface AgentTrend { step: number; t: number[]; ag_ram: number[]; cg_ws: number[]; ag_cpu: number[]; cg_cpu: number[] }
+/** Alert limits (0 = off) and what the plugin has already told the owner. */
+export interface AlertSettings { ramMb: number; waitMin: number }
+
 export interface ViewState {
   conn: Conn
   transport: string
@@ -95,6 +130,13 @@ export interface ViewState {
   limits: LimitsView | null
   /** Last hour of cluster numbers from the server (null until it has any). */
   trend: TrendData | null
+  /** Agents on the login node, the bots' homes, and their last hour (null until the server has polled them). */
+  agents: AgentsView | null
+  bots: BotsView | null
+  agtrend: AgentTrend | null
+  /** Plugin version the server runs, and the alert limits. */
+  version: string
+  alerts: AlertSettings
   /** My jobs that finished in the last 24 h; running or waiting jobs are never in here. */
   recent: RecentJob[]
   /** Everyone's queue (null until the first cluster poll). */
@@ -117,6 +159,10 @@ declare module 'orca' {
     'retry': { output: ViewState }
     'token.set': { input: { token: string }; output: { ok: boolean } }
     'notify.set': { input: { on: boolean }; output: { ok: boolean } }
+    'alerts.set': { input: Partial<AlertSettings>; output: { ok: boolean } }
+    'agents.close': { input: { ids: string[]; nonce?: string }; output: any }
+    'agents.quit': { input: { pid: number; nonce?: string }; output: any }
+    'update.check': { input: Record<string, never>; output: any }
   }
   interface PluginPanelEvents {
     'state.changed': ViewState
