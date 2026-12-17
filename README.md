@@ -7,6 +7,8 @@ my Slurm jobs on Princeton Adroit, fed by the `adroit-monitor` dashboard (`../se
 Two views, switched at the top with plain text buttons: **Cluster** (the Slurm "machine room", below) and **Agents** (the Orca sessions on the login node, further down). Pictures first; text is labels, one number per chart and hover tooltips
 (design notes: `dev/design-0.8.md`, `dev/design-0.9.md`; font IBM Plex Sans, bundled in `src/panel/fonts/`, OFL). Colours: orange = mine / needs you; the cluster uses a small validated palette, blue = running, amber = waiting, aqua = free.
 
+Every section (all but the hero numbers) folds: click its header (chevron, a button with `aria-expanded`); a folded section keeps a one-line summary (People: "top jq3919 80 cores", Your limits: "nothing near a limit"). The state is kept per view, by the worker (plugin storage) in the panel and in localStorage on the web page; Settings has Fold all / Unfold all (the web footer too).
+
 ### Cluster
 * **Two numbers**: the cores you can use now (the smaller of the idle cores in partition all and what is left on your best QOS cap; a single job still fits one node, shown in the node's hover) and the GPUs you can start.
 * **Cores**: partition all as one cell per core per node (yours orange, others blue, free aqua outline, idle-but-no-memory hatched), plus a muted "class (rules unconfirmed)" bar that is never counted.

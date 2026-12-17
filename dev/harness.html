@@ -16,7 +16,7 @@ const theme = q.get('theme') || 'dark'
 document.documentElement.classList.add(theme)
 try { localStorage.setItem('adroit-ui', JSON.stringify({ theme, view: q.get('view') || 'cluster' })) } catch {}
 const state = scenario(q.get('state') || 'live2')
-window.orca = { on() {}, plugin: { request: async (m) => (m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
+window.orca = { on() {}, plugin: { request: async (m) => (m === 'fold.get' ? { fold: q.get('fold') ? { cluster: Object.fromEntries(q.get('fold').split(',').map((k) => [k, true])), agents: Object.fromEntries(q.get('fold').split(',').map((k) => [k, true])) } : {} } : m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
 </script>
 <script type="module" src="/plugin/src/panel/panel.js"></script>
 <script type="module">

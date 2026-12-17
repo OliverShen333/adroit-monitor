@@ -1,6 +1,8 @@
 import { assert, test } from 'orca/testing'
 // @ts-ignore plain JS module shared with the web dashboard
 import { askText, headroom, render, waiting } from './panel/render.js'
+// @ts-ignore
+import { agentAct } from './panel/agents-actions.js'
 import type { ViewState } from './protocol'
 
 const caps = { cpu_pu: null, gpu_pu: null, node_pu: null, jobs_pu: null, submit_pu: null, cpu_job: null, node_job: null, grp_cpu: null, grp_gpu: null }
@@ -38,7 +40,7 @@ test('the default view is pictures: no paragraphs, no headings written as senten
   const h = html()
   assert.ok(!/<p[ >]/.test(h), 'no paragraphs')
   assert.ok(h.includes('class="big num go">12<') && h.includes('cores you can use now'))
-  for (const t of ['Cores', 'GPUs', 'Your jobs', 'Your limits', 'Last hour']) assert.ok(new RegExp(`<h2>${t}`).test(h), t)
+  for (const t of ['Cores', 'GPUs', 'Your jobs', 'Your limits', 'Last hour']) assert.ok(new RegExp(`<span>${t}</span>`).test(h), t)
 })
 
 test('node map: one cell per core, mine in the accent, memory-starved nodes hatched, fitting node outlined', () => {
@@ -57,7 +59,7 @@ test('node map: one cell per core, mine in the accent, memory-starved nodes hatc
 test('GPU-node cores are one line in the GPU section, not a waffle; class is a muted compact block and is not counted', () => {
   const h = html()
   assert.ok(!h.includes('GPU nodes <em>') && !h.includes('h11g1'), 'no map of the GPU nodes')
-  assert.ok(h.includes('GPU nodes: 56 idle CPU cores, usable only with a GPU') && h.indexOf('GPU nodes:') > h.indexOf('<h2>GPUs'))
+  assert.ok(h.includes('GPU nodes: 56 idle CPU cores, usable only with a GPU') && h.indexOf('GPU nodes:') > h.indexOf('<span>GPUs'))
   assert.ok(h.includes('class <em>(rules unconfirmed)</em>') && h.includes('30 free'))
   assert.ok(h.includes('class="big num go">12<'), 'hero unchanged by class cores')
 })
@@ -168,10 +170,30 @@ test('connection states render a notice with the next step; web mode has no sett
 test('web layout: three columns, node map first; no layout switcher anywhere', () => {
   const h: string = render(view(), { web: true, isLight: false }, NOW)
   assert.equal((h.match(/class="va-[123]"/g) ?? []).length, 3)
-  assert.ok(h.indexOf('class="va-1"') < h.indexOf('<h2>Cores') && h.indexOf('<h2>Cores') < h.indexOf('class="va-2"'))
+  assert.ok(h.indexOf('class="va-1"') < h.indexOf('<span>Cores') && h.indexOf('<span>Cores') < h.indexOf('class="va-2"'))
   assert.ok(!/data-act="viz"/.test(h) && !/layout [AB]/.test(h))
 })
 
 test('theme does not change the markup (colours come from CSS variables)', () => {
   assert.equal(html(view(), { web: false, isLight: true }), html(view(), { web: false, isLight: false }).replace(/(?:)/, ''))
+})
+
+test('sections fold: the header is a button with aria-expanded, a folded section draws no body and keeps a one-line summary, and the hero stays', async () => {
+  const v = view()
+  v.queue = { rows: [], why: {} as any, users: [], ahead: { cpu: 0, gpu: 0 }, all_users: 2, cpu_users: [{ u: 'jq3919', cores: 80, jobs: 3 }, { u: 'me', cores: 6, jobs: 1 }], mine: [], running: 0, waiting: 0, held: 0 } as any
+  const open = html(v)
+  assert.ok(/<button class="fold" data-act="fold" data-key="people" aria-expanded="true"[^>]*>.*?<span>People<\/span><\/button>/.test(open) && open.includes('<div class="us run">'))
+  const folded = html(v, { ...ui, fold: { cluster: { people: true, lim: true, queue: true } } } as any)
+  assert.ok(/data-key="people" aria-expanded="false"/.test(folded) && !folded.includes('<div class="us run">') && folded.includes('top jq3919 80 cores'), 'People folds to its biggest user')
+  assert.ok(folded.includes('nothing near a limit') || folded.includes(' near<'), 'Your limits folds to a verdict') ; assert.ok(!folded.includes('class="lm"'))
+  assert.ok(folded.includes('class="big num go">12<') && folded.includes('<span>Cores</span>') && folded.includes('class="nmap"'), 'the hero and the other sections stay')
+  const u: any = { ...ui, view: 'cluster' }
+  await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({}))
+  assert.deepEqual(u.fold, { cluster: { people: true } }); assert.equal(u.foldChanged, true)
+  await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({})); assert.deepEqual(u.fold.cluster, {})
+  await agentAct(u, 'fold-all', {}, async () => ({})); assert.equal(Object.keys(u.fold.cluster).length, 7)
+  await agentAct(u, 'unfold-all', {}, async () => ({})); assert.deepEqual(u.fold.cluster, {})
+  const a: any = { ...ui, view: 'agents' }; await agentAct(a, 'fold-all', {}, async () => ({})); assert.deepEqual(Object.keys(a.fold.agents).sort(), ['bots', 'node', 'outside', 'projects'])
+  assert.ok(html(v, { ...ui, settings: true } as any).includes('data-act="fold-all"') && html(v, { ...ui, settings: true } as any).includes('data-act="unfold-all"'), 'settings menu has Fold all / Unfold all')
+  assert.ok(render(view(), { web: true, isLight: false, view: 'cluster' }, NOW).includes('data-act="unfold-all"'), 'so does the web footer')
 })

@@ -159,6 +159,8 @@ declare module 'orca' {
     'retry': { output: ViewState }
     'token.set': { input: { token: string }; output: { ok: boolean } }
     'notify.set': { input: { on: boolean }; output: { ok: boolean } }
+    'fold.get': { input: Record<string, never>; output: { fold: Record<string, Record<string, boolean>> } }
+    'fold.set': { input: { fold: Record<string, Record<string, boolean>> }; output: { ok: boolean } }
     'alerts.set': { input: Partial<AlertSettings>; output: { ok: boolean } }
     'agents.close': { input: { ids: string[]; nonce?: string }; output: any }
     'agents.quit': { input: { pid: number; nonce?: string }; output: any }

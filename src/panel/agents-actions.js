@@ -1,6 +1,8 @@
 // Clicks of the Agents view, shared by the Orca panel and the web page. `call(kind, body)` is supplied by the host: the panel asks its worker, the page POSTs to the dashboard.
 // Closing a session and quitting an agent are two presses: the first asks the server what would happen (nothing is changed), the page shows exactly that, and only a separate second
 // press sends the one-time nonce the server handed out. The server refuses anything else, so this is a convenience, not the guard (see agents.py Confirm).
+/** Sections that can fold, per view. */
+export const FOLD_KEYS = { cluster: ['map', 'wall', 'jobs', 'queue', 'people', 'lim', 'hour'], agents: ['node', 'bots', 'projects', 'outside'] }
 const GUARD_MS = 600   // a double-click is one press, not two
 
 const why = (r) => (r.refused ?? []).map((x) => `${x.title || x.id}: ${x.why}`).join('; ')
@@ -8,6 +10,13 @@ const why = (r) => (r.refused ?? []).map((x) => `${x.title || x.id}: ${x.why}`).
 export async function agentAct(ui, act, el, call, paint = () => {}) {
   const d = el?.dataset ?? {}
   if (act === 'view') { ui.view = d.v === 'agents' ? 'agents' : 'cluster'; return true }
+  if (act === 'fold' || act === 'fold-all' || act === 'unfold-all') {
+    const view = ui.view === 'agents' ? 'agents' : 'cluster', m = ((ui.fold ??= {})[view] ??= {})
+    if (act === 'fold') { if (m[d.key]) delete m[d.key]; else m[d.key] = true }
+    else for (const k of FOLD_KEYS[view]) { if (act === 'fold-all') m[k] = true; else delete m[k] }
+    ui.foldChanged = true
+    return true
+  }
   if (act === 'filter') { ui.filter = ui.filter === d.v ? null : d.v; return true }
   if (act === 'dismiss') { ui.msg = ''; return true }
   if (act === 'cancel') { ui.armed = null; return true }

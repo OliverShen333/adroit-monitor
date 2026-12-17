@@ -6,11 +6,14 @@ import { agentAct } from './agents-actions.js'
 
 const root = document.getElementById('app')
 let state = null
-const ui = { settings: false, isLight: false, theme: null, view: 'cluster', filter: null, armed: null, msg: '', update: null }
+const ui = { fold: {}, settings: false, isLight: false, theme: null, view: 'cluster', filter: null, armed: null, msg: '', update: null }
 
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch { /* private window */ } } }
 try { Object.assign(ui, JSON.parse(store.get('adroit-ui') || '{}')) } catch { /* ignore */ }
-const saveUi = () => store.set('adroit-ui', JSON.stringify({ theme: ui.theme, view: ui.view }))
+const saveUi = () => {
+  store.set('adroit-ui', JSON.stringify({ theme: ui.theme, view: ui.view }))
+  if (ui.foldChanged) { ui.foldChanged = false; void orca.plugin.request('fold.set', { fold: ui.fold }).catch(() => {}) }   // folded sections are kept by the worker (plugin storage), so they survive reloads and plugin updates
+}
 
 function applyTheme() {
   const el = document.documentElement
@@ -53,6 +56,7 @@ root.addEventListener('change', (e) => {
 orca.on?.('theme', () => { applyTheme(); paint() })
 orca.plugin.on('state.changed', (v) => { state = v; paint() })
 applyTheme()
+orca.plugin.request('fold.get').then((r) => { if (r?.fold) { ui.fold = r.fold; paint() } }, () => {})
 orca.plugin.request('state.get').then((v) => { state = v; paint() }, () => paint())
 setInterval(() => { if (!document.hidden) paint() }, 1000)  // elapsed / "ago" tick locally; no worker traffic
 paint()

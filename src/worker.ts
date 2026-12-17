@@ -157,6 +157,8 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     await publish()
     return { ok: true }
   })
+  orca.panels.handle('fold.get', async () => ({ fold: (await orca.storage.get('fold').catch(() => null)) ?? {} }))
+  orca.panels.handle('fold.set', async (p: { fold: Record<string, Record<string, boolean>> }) => { await orca.storage.set('fold', p.fold as any); return { ok: true } })
   orca.panels.handle('alerts.set', async (p: { ramMb?: number; waitMin?: number }) => {
     if (typeof p.ramMb === 'number') { alerts.ramMb = Math.max(0, Math.round(p.ramMb)); await orca.settings.set('ramAlertMb', alerts.ramMb) }
     if (typeof p.waitMin === 'number') { alerts.waitMin = Math.max(0, Math.round(p.waitMin)); await orca.settings.set('waitAlertMin', alerts.waitMin) }

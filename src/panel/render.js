@@ -175,13 +175,14 @@ function settings(v, ui) {
 <div class="tok"><input type="password" id="tok" name="dashboard-token" placeholder="${v.hasToken ? 'Token saved. Paste to replace…' : 'Dashboard token…'}" aria-label="Dashboard token" autocomplete="off" spellcheck="false"><button class="btn" data-act="token">Save token</button></div>
 <div class="alerts"><label>Alert when an agent uses more than <select data-act="alert-ram" aria-label="RAM alert">${[0, 1024, 2048, 4096, 8192].concat([v.alerts?.ramMb]).filter((x, i, a) => x != null && a.indexOf(x) === i).sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === (v.alerts?.ramMb ?? 2048) ? 'selected' : ''}>${m ? `${m} MB` : 'Off'}</option>`).join('')}</select></label>
 <label>Alert when an agent waits for you longer than <select data-act="alert-wait" aria-label="Waiting alert">${[0, 5, 10, 20, 30].concat([v.alerts?.waitMin]).filter((x, i, a) => x != null && a.indexOf(x) === i).sort((a, b) => a - b).map((m) => `<option value="${m}" ${m === (v.alerts?.waitMin ?? 10) ? 'selected' : ''}>${m ? `${m} min` : 'Off'}</option>`).join('')}</select></label></div>
+<div class="ver"><span class="mut">Sections</span><button class="btn sm" data-act="fold-all">Fold all</button><button class="btn sm" data-act="unfold-all">Unfold all</button></div>
 ${versionRow(v, ui)}
 <p class="note">SSH host, user, port, key file and Duo options are in Settings, Adroit Monitor.</p></section>`
 }
 
 function footer(v, ui) {
   if (!ui.web) return ''
-  return `<footer class="foot"><span class="note">${esc(v.tunnel || '')}</span>${versionRow(v, ui)}<a class="note" href="classic">Classic view with finished-job stats</a></footer>`
+  return `<footer class="foot"><span class="note">${esc(v.tunnel || '')}</span><span class="foldall"><button class="btn sm" data-act="fold-all">Fold all</button><button class="btn sm" data-act="unfold-all">Unfold all</button></span>${versionRow(v, ui)}<a class="note" href="classic">Classic view with finished-job stats</a></footer>`
 }
 
 export function render(v, ui, now = Date.now()) {

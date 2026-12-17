@@ -236,9 +236,19 @@ ${ch('your cores', v.myCpus, area(T, 'mine', now, { win, cls: 'me', max: Math.ma
 }
 
 // ------------------------------------------------------------------ the page body
-const sec = (k, title, number, body, tip = '') => `<section class="vs" data-k="${k}"><div class="vt"><h2>${esc(title)}</h2>${number ? `<span class="vn num" title="${esc(tip)}">${esc(number)}</span>` : ''}</div>${body}</section>`
+/** Sections fold: the header is a button (aria-expanded) with a chevron; folded, the body is not drawn and the header carries a one-line summary instead of the number. State lives in ui.fold[view][key]. */
+const CHEV = '<svg class="chev" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+let CTX = { ui: {}, view: 'cluster' }
+export const setCtx = (ui, view) => { CTX = { ui, view } }
+export const isFolded = (k) => !!CTX.ui?.fold?.[CTX.view]?.[k]
+export const sec = (k, title, number, body, tip = '', summary = '') => {
+  const folded = isFolded(k), shown = folded ? summary || number : number
+  return `<section class="vs ${folded ? 'folded' : ''}" data-k="${k}"><div class="vt"><h2><button class="fold" data-act="fold" data-key="${k}" aria-expanded="${!folded}" title="${folded ? 'Unfold' : 'Fold'} ${esc(title)}">${CHEV}<span>${esc(title)}</span></button></h2>${shown ? `<span class="vn num" title="${esc(tip)}">${esc(shown)}</span>` : ''}</div>${folded ? '' : body}</section>`
+}
+
 
 export function machineRoom(v, ui, now) {
+  setCtx(ui, 'cluster')
   const hr = headroom(v), web = !!ui.web
   const allNodes = v.nodeList.filter((n) => n.partitions.split(',').includes('all')).sort(nodeSort)
   const gpuOnly = v.nodeList.filter((n) => n.partitions.split(',').includes('gpu') && !n.partitions.split(',').includes('all') && !n.bad)
@@ -250,14 +260,15 @@ export function machineRoom(v, ui, now) {
   const map = sec('map', 'Cores', allNodes.length ? `${freeAll} free` : '', `<div class="nmap">${allNodes.map((n) => nodeBlock(n, v)).join('')}</div>${legend([['c-m', 'yours'], ['c-o1', 'others'], ['c-f', 'free'], ['c-b', 'no memory']])}${classBlock(v)}`, 'Idle cores in partition all')
   const gnote = gpuNodeIdle ? `<div class="gnote" title="The GPU nodes' CPU cores can only be used together with a GPU, so they are not counted in your cores.">GPU nodes: ${gpuNodeIdle} idle CPU cores, usable only with a GPU</div>` : ''
   const wall = v.gpus.length ? sec('wall', 'GPUs', `${sum(v.gpus.map((g) => g.free))} free`, `<div class="wall">${gpus}</div>${legend([['t-m', 'yours'], ['t-o', 'busy'], ['t-f', 'free'], ['t-fc', 'you can start']])}${gnote}`, 'Free GPUs of all types') : ''
-  const jobs = sec('jobs', 'Your jobs', '', jobsGantt(v, now))
+  const nRun = v.jobs.filter((j) => j.state === 'RUNNING').length, nWait = v.jobs.filter((j) => j.state === 'PENDING').length
+  const jobs = sec('jobs', 'Your jobs', '', jobsGantt(v, now), '', nRun + nWait ? `${nRun} running, ${nWait} waiting` : 'none running')
   const cpuRow = v.queue?.rows.find((r) => r.key === 'CPU')
   const queue = v.queue ? sec('queue', 'Queue', cpuRow ? `${plural(cpuRow.wait.u, 'core')} ahead` : '', queueBars(v, freeAll), 'Cores waiting for the cluster (not blocked by a limit or dependency, not on hold): ahead of a new CPU job') : ''
-  const ppl = v.queue ? sec('people', 'People', '', people(v, web ? 8 : 5)) : ''
+  const ppl = v.queue ? sec('people', 'People', '', people(v, web ? 8 : 5), '', v.queue.cpu_users?.[0] ? `top ${v.queue.cpu_users[0].u === v.user ? 'you' : v.queue.cpu_users[0].u} ${v.queue.cpu_users[0].cores} cores` : 'nobody running') : ''
   const lim = limitRows(v)
-  const limits = lim.length ? sec('lim', 'Your limits', '', `<div class="lm">${lim.map((r) => `<div class="lr" title="${esc(limTip(r))}"><span class="ln" translate="no">${esc(r.name)}</span>${bullet(r.cap, r.used, r.can, r.free, limTip(r))}<span class="lv num">${r.used}/${r.cap}</span></div>`).join('')}${legend([['u', 'used'], ['cn', 'can start'], ['tk', 'cluster free']])}</div>`) : ''
+  const limits = lim.length ? sec('lim', 'Your limits', '', `<div class="lm">${lim.map((r) => `<div class="lr" title="${esc(limTip(r))}"><span class="ln" translate="no">${esc(r.name)}</span>${bullet(r.cap, r.used, r.can, r.free, limTip(r))}<span class="lv num">${r.used}/${r.cap}</span></div>`).join('')}${legend([['u', 'used'], ['cn', 'can start'], ['tk', 'cluster free']])}</div>`, '', (() => { const near = lim.filter((r) => r.cap > 0 && r.used / r.cap >= 0.8); return near.length ? near.map((r) => `${r.name} ${r.used}/${r.cap}`).join(', ') + ' near' : 'nothing near a limit' })()) : ''
   const have = haveSpan(v.trend, now)
-  const hour = sec('hour', 'Last hour', have < 3300 ? `${Math.max(1, Math.round(have / 60))} min so far` : '', lastHour(v, now, freeAll), 'The server keeps the last hour while a page or panel is open')
+  const hour = sec('hour', 'Last hour', have < 3300 ? `${Math.max(1, Math.round(have / 60))} min so far` : '', lastHour(v, now, freeAll), 'The server keeps the last hour while a page or panel is open', `${freeAll} free, ${v.queue ? v.queue.waiting : 0} waiting`)
   const h = hero(v, hr)
   if (!web) return `<div class="viz">${h}${map}${wall}${jobs}${queue}${ppl}${limits}${hour}</div>`
   return `<div class="viz va-cols"><div class="va-1">${h}${map}</div><div class="va-2">${wall}${jobs}${queue}${hour}</div><div class="va-3">${ppl}${limits}</div></div>`

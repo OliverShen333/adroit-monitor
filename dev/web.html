@@ -13,7 +13,7 @@ html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-mute
 <script>document.write('<script src="' + (new URLSearchParams(location.search).get('snap') === 'live' ? '/plugin/.orca/live-snapshot.js' : '/plugin/dev/mock-snapshot.js') + '"><\/script>')</script>
 <script type="module">
 const q = new URLSearchParams(location.search)
-try { localStorage.setItem('adroit-web-ui', JSON.stringify({ theme: q.get('theme') || 'dark' })) } catch {}
+try { localStorage.setItem('adroit-web-ui', JSON.stringify({ theme: q.get('theme') || 'dark', fold: q.get('fold') ? { cluster: Object.fromEntries(q.get('fold').split(',').map((k) => [k, true])), agents: Object.fromEntries(q.get('fold').split(',').map((k) => [k, true])) } : {} })) } catch {}
 </script>
 <script type="module">
 // ?state=nojobs|near|duo|offline renders the mock ViewState (same renderer, web layout); no state = live-derived snapshot through app.js.

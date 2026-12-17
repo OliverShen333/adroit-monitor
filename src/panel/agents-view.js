@@ -2,7 +2,7 @@
 // labels and one number per chart, details on hover, orange = needs you / mine. Colours: running = blue, done/idle = muted blue/grey, free = aqua outline.
 // Feature list follows Agent Monitor Mimamori (MIT), drawn differently; see agents.py for where the numbers come from.
 import { esc, dur } from './render.js'
-import { area, haveSpan, legend } from './viz.js'
+import { area, haveSpan, legend, sec, setCtx } from './viz.js'
 
 const sum = (a) => a.reduce((x, y) => x + y, 0)
 const plural = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`
@@ -58,13 +58,13 @@ function memBar(a) {
 }
 function loginNode(v, now) {
   const a = v.agents
-  if (!a) return '<section class="vs" data-k="node"><div class="vt"><h2>Login node</h2></div><div class="gempty">Waiting for the server…</div></section>'
+  if (!a) return sec('node', 'Login node', '', '<div class="gempty">Waiting for the server…</div>')
   const T = v.agtrend, have = haveSpan(T, now), win = Math.max(300, have)
   const ch = (label, val, body) => `<div class="mc"><div class="mh"><span>${esc(label)}</span><b class="num">${val}</b></div>${body}</div>`
   const tip = `adroit5: ${a.host.cores} cores, ${gb(a.host.mem_total)} memory, load ${a.host.load1}. Your limit: ${a.cg.cpu_cap ?? '?'} cores and ${a.cg.mem_max ? gb(a.cg.mem_max) : '?'}.`
-  return `<section class="vs" data-k="node"><div class="vt" title="${esc(tip)}"><h2>Login node</h2><span class="vn num" title="${esc(tip)}">${gb(a.total.ram)} agents</span></div>
-${cores(a)}${memBar(a)}${legend([['cu-needs', 'needs you'], ['cu-working', 'working'], ['cu-sessions', 'other sessions'], ['cu-outside', 'outside Orca'], ['cu-other', 'else'], ['cu-free', 'free']])}
-<div class="mini">${ch('agents RAM', gb(a.total.ram), area(T, 'ag_ram', now, { win, cls: 'run', fmt: (x) => `${Math.round(x)} MB in agent sessions` }))}${ch('agents CPU', `${a.total.cpu.toFixed(1)}`, area(T, 'ag_cpu', now, { win, cls: 'run', fmt: (x) => `${x.toFixed(2)} cores in agent sessions` }))}</div></section>`
+  const used = sum(Object.values(a.cpu_by)).toFixed(1)
+  return sec('node', 'Login node', `${gb(a.total.ram)} agents`, `${cores(a)}${memBar(a)}${legend([['cu-needs', 'needs you'], ['cu-working', 'working'], ['cu-sessions', 'other sessions'], ['cu-outside', 'outside Orca'], ['cu-other', 'else'], ['cu-free', 'free']])}
+<div class="mini">${ch('agents RAM', gb(a.total.ram), area(T, 'ag_ram', now, { win, cls: 'run', fmt: (x) => `${Math.round(x)} MB in agent sessions` }))}${ch('agents CPU', `${a.total.cpu.toFixed(1)}`, area(T, 'ag_cpu', now, { win, cls: 'run', fmt: (x) => `${x.toFixed(2)} cores in agent sessions` }))}</div>`, tip, `${gb(a.total.ram)} agents, ${used} of ${a.cg.cpu_cap ?? a.host.cores} cores`)
 }
 
 // ------------------------------------------------------------------ session rows
@@ -125,7 +125,8 @@ function outsideRows(v, ui, now) {
   if (!a?.outside.length) return ''
   const max = Math.max(1, ...a.outside.map((o) => o.ram))
   const armed = ui.armed?.kind === 'quit' ? ui.armed.pid : null
-  return `<section class="vs" data-k="outside"><div class="vt"><h2>Outside Orca</h2><span class="vn num" title="Agent CLIs of yours that no Orca session owns">${gb(sum(a.outside.map((o) => o.ram)))}</span></div>${a.outside.map((o) => `<div class="ag out" data-k="out-${o.pid}"><div class="sm" title="${esc(`${o.cmd}\npid ${o.pid}, ${plural(o.procs, 'process', 'processes')}, CPU ${o.cpu.toFixed(2)} cores`)}" style="--r:${Math.round((100 * o.ram) / max)}%"><i class="gly g-done" aria-hidden="true"></i><span class="ti" translate="no">${esc(o.label || o.name)}${o.note ? `<small>${esc(o.note)}</small>` : ''}</span><i></i><span class="num ag-t">${short(o.age)}</span><span class="num ag-r">${gb(o.ram)}</span>${spark(o.spark)}<button class="btn sm ${armed === o.pid ? 'hot' : ''}" data-act="quit" data-pid="${o.pid}" title="Send SIGTERM to it and what it started; it can save and exit. Press twice.">Quit</button></div></div>`).join('')}</section>`
+  const ramAll = gb(sum(a.outside.map((o) => o.ram)))
+  return sec('outside', 'Outside Orca', ramAll, `${a.outside.map((o) => `<div class="ag out" data-k="out-${o.pid}"><div class="sm" title="${esc(`${o.cmd}\npid ${o.pid}, ${plural(o.procs, 'process', 'processes')}, CPU ${o.cpu.toFixed(2)} cores`)}" style="--r:${Math.round((100 * o.ram) / max)}%"><i class="gly g-done" aria-hidden="true"></i><span class="ti" translate="no">${esc(o.label || o.name)}${o.note ? `<small>${esc(o.note)}</small>` : ''}</span><i></i><span class="num ag-t">${short(o.age)}</span><span class="num ag-r">${gb(o.ram)}</span>${spark(o.spark)}<button class="btn sm ${armed === o.pid ? 'hot' : ''}" data-act="quit" data-pid="${o.pid}" title="Send SIGTERM to it and what it started; it can save and exit. Press twice.">Quit</button></div></div>`).join('')}`, 'Agent CLIs of yours that no Orca session owns', `${plural(a.outside.length, 'agent')}, ${ramAll}`)
 }
 
 // ------------------------------------------------------------------ banner for the second press
@@ -142,6 +143,7 @@ function banner(ui, now) {
 
 // ------------------------------------------------------------------ the page
 export function agentsView(v, ui, now) {
+  setCtx(ui, 'agents')
   const a = v.agents, web = !!ui.web
   if (!a && !v.bots) return `<div class="viz">${loginNode(v, now)}<div class="gempty">No agent data yet. The server collects it while a panel or page is open.</div></div>`
   const sessions = a?.sessions ?? []
@@ -163,8 +165,9 @@ export function agentsView(v, ui, now) {
   const needsBot = (b) => (sessions.some((s) => s.home && s.ws === b.name && s.vs === 'needs') || b.items.some((i) => i.status === 'needs_you') ? 0 : 1)
   const bots = [...(v.bots?.bots ?? [])].sort((x, y) => needsBot(x) - needsBot(y)).map((b) => botBlock(b, v, ui, now, maxRam)).join('')
   const head = `<div class="flts" data-k="flts">${chips}${idleBtn}</div>`
-  const botsSec = bots ? `<section class="vs" data-k="bots"><div class="vt"><h2>Bots (Home)</h2></div>${bots}</section>` : ''
-  const projSec = projBlocks ? `<section class="vs" data-k="projects"><div class="vt"><h2>Projects</h2></div>${projBlocks}</section>` : ''
+  const nBots = (v.bots?.bots ?? []).length, nNeed = (v.bots?.bots ?? []).filter((b) => needsBot(b) === 0).length
+  const botsSec = bots ? sec('bots', 'Bots (Home)', '', bots, '', `${plural(nBots, 'bot')}${nNeed ? `, ${nNeed} need${nNeed === 1 ? 's' : ''} you` : ''}`) : ''
+  const projSec = projBlocks ? sec('projects', 'Projects', '', projBlocks, '', `${plural(Object.keys(projects).length, 'project')}, ${plural(Object.values(projects).flat().length, 'session')}`) : ''
   const err = a?.error || (v.bots?.errors ?? [])[0] ? `<div class="gempty mut" title="${esc([a?.error, ...(v.bots?.errors ?? [])].filter(Boolean).join('\n'))}">Some agent data could not be read (hover)</div>` : ''
   const out = outsideRows(v, ui, now)
   if (!web) return `<div class="viz agv">${banner(ui, now)}${loginNode(v, now)}${head}${botsSec}${projSec}${out}${err}</div>`

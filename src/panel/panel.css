@@ -255,3 +255,12 @@ details.more[open] > summary::before { content: '– '; }
 
 .mt { align-items: flex-end; text-align: right; } .mt span { white-space: nowrap; } .mt .hd { color: var(--fg); font-weight: 500; margin-top: 2px; }
 .mt .sm1 { color: var(--fg); }
+
+/* folding: the section header is a button with a chevron; folded sections keep a one-line summary */
+.vt h2 { margin: 0; }
+.fold { display: inline-flex; align-items: center; gap: 6px; padding: 2px 4px 2px 0; margin: -2px 0; background: none; border: 0; color: inherit; font: inherit; letter-spacing: inherit; text-transform: inherit; cursor: pointer; border-radius: 4px; }
+.fold:hover { color: var(--fg); } .fold .chev { transform: rotate(90deg); flex: none; } .fold[aria-expanded="false"] .chev { transform: none; }
+.vs.folded .vn { color: var(--muted); font-weight: 400; max-width: 62%; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vs.folded { gap: 0; }
+@media (prefers-reduced-motion: no-preference) { .fold .chev { transition: transform .12s ease-out; } }
+.foldall { display: inline-flex; gap: 6px; }

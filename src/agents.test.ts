@@ -39,7 +39,7 @@ test('Agents view: login node block with 16 core cells, a memory bar coloured by
 
 test('Agents view: needs-you first, state counts as filters, glyphs say the state by shape, rows carry age, RAM and a sparkline', () => {
   const h = html()
-  assert.ok(h.indexOf('Check appendix') < h.indexOf('Fix copies') || h.indexOf('<h2>Projects') < 0)
+  assert.ok(h.indexOf('Check appendix') < h.indexOf('Fix copies') || h.indexOf('<span>Projects') < 0)
   assert.ok(/class="flt" data-act="filter" data-v="needs" aria-pressed="false" [^>]*><i class="gly g-needs"[^>]*><\/i><b class="num">1<\/b><span>needs you/.test(h))
   assert.ok(/data-v="working"[^>]*>.*?<b class="num">1<\/b><span>working/.test(h) && /data-v="idle"[^>]*>.*?<b class="num">2<\/b>/.test(h))
   const row = h.split('<details class="ag working"')[1]
@@ -56,7 +56,7 @@ test('Agents view: inside a session, tokens, messages, tool now, subagents and b
 test('Agents view: bots first, each Home with its chats, workers, items that need the owner (orange) and automations', () => {
   const h = html()
   const bot = h.split('class="bot needs"')[1].split('<section class="bot')[0]
-  assert.ok(h.indexOf('Bots (Home)') < h.indexOf('<h2>Projects'))
+  assert.ok(h.indexOf('Bots (Home)') < h.indexOf('<span>Projects'))
   for (const t of ['Lecture notes', 'Old chat', 'Build the Agents tab', '4 finished', 'Choose a layout', 'Quota monitor', 'in 3m']) assert.ok(bot.includes(t), t)
   assert.ok(/class="wk it needs"[^>]*><i class="gly g-needs"/.test(bot) && /class="wk it "[^>]*><i class="gly g-idle"/.test(bot))
   assert.ok(!h.includes('data-k="proj-Study"'), 'home sessions are under their bot, not under Projects')
@@ -64,7 +64,7 @@ test('Agents view: bots first, each Home with its chats, workers, items that nee
 
 test('Agents view: outside Orca rows with a Quit button; closing is only offered for finished terminal agents, chats say they cannot be closed', () => {
   const h = html()
-  assert.ok(h.includes('<h2>Outside Orca</h2>') && /data-act="quit" data-pid="4242"/.test(h) && h.includes('28d'))
+  assert.ok(h.includes('<span>Outside Orca</span>') && /data-act="quit" data-pid="4242"/.test(h) && h.includes('28d'))
   assert.ok(/data-act="close" data-id="term"/.test(h) && !/data-act="close" data-id="p-done"/.test(h) && h.includes('data-act="close-idle" data-ids="term"'))
   assert.ok(h.includes('Orca\'s CLI has no command to close a chat'))
 })
@@ -118,7 +118,7 @@ test('header switch Cluster | Agents is plain text buttons with a dot when an ag
 test('web Agents page: three columns, login node first, bots in the middle, projects on the right', () => {
   const h = html(agents(SESS), ui({ web: true }))
   assert.equal((h.match(/class="va-[123]"/g) ?? []).length, 3)
-  assert.ok(h.indexOf('<h2>Login node') < h.indexOf('<h2>Bots (Home)') && h.indexOf('<h2>Bots (Home)') < h.indexOf('<h2>Projects') && h.includes('Check for updates'))
+  assert.ok(h.indexOf('<span>Login node') < h.indexOf('<span>Bots (Home)') && h.indexOf('<span>Bots (Home)') < h.indexOf('<span>Projects') && h.includes('Check for updates'))
 })
 
 test('status bar: working agents and the RAM of all sessions; amber when an agent needs you or the cgroup is above 80 %, red over the RAM limit', () => {
@@ -143,4 +143,11 @@ test('alerts: RAM once per session and re-armed below 90 %, waiting once per wai
   assert.deepEqual(new AgentWatch().update(agents([big, S('c', { vs: 'needs', since: NOW - 5 * 60000 })]), { ramMb: 0, waitMin: 10 }, NOW), [], 'RAM off; 5 min < 10 min')
   assert.equal(new AgentWatch().update(agents([S('c', { vs: 'needs', since: NOW - 5 * 60000 })]), { ramMb: 0, waitMin: 3 }, NOW)[0].kind, 'wait')
   assert.equal(new AgentWatch().update(null, set, NOW).length, 0)
+})
+
+test('Agents sections fold too, with summaries: login node, bots, projects, outside', () => {
+  const h = html(agents(SESS), ui({ fold: { agents: { node: true, bots: true, projects: true, outside: true } } }))
+  for (const t of ['824\u00a0MB agents, 1.7 of 16 cores', '1\u00a0bot, 1 needs you', '1\u00a0project, 4\u00a0sessions', '1\u00a0agent, 274\u00a0MB']) assert.ok(h.includes(t), t)
+  assert.ok(!h.includes('class="cores"') && !h.includes('class="bot') && !h.includes('data-act="quit"'), 'folded bodies are not drawn')
+  assert.equal((h.match(/aria-expanded="false"/g) ?? []).length, 4)
 })

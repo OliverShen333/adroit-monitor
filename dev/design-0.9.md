@@ -39,3 +39,6 @@ Deviations kept on purpose: tooltips are `title` attributes (the same text is th
 * Bar: capacity, a tick labelled with the total, then waiting as a hatched extension; GPU rows share one scale, CPU its own; the unlabelled right-hand number column is gone (the ahead figure is in the header and the tooltip).
 * Agents rows use one fixed grid (title, agent tag, age, RAM, sparkline) with tabular numerals, so ages and RAM line up across bots, projects, workers and outside rows.
 * Outside Orca: the Codex app-server supervisor is labelled "Codex app-server daemon" with "restarts when Codex is used"; Quit sends SIGTERM to it first and then to everything it started (never to an Orca-owned process).
+
+## 0.9.2
+Sections fold (`sec()` in viz.js is shared by both views): header button with chevron and aria-expanded, folded = no body and a one-line summary in place of the number, so the header height does not change; chevron turns only when motion is allowed. State `ui.fold[view][key]`, persisted by the worker (`fold.get`/`fold.set`, storage:own) and in localStorage on the web page. Fold all / Unfold all act on the current view.

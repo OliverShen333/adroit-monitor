@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "adroit-monitor",
   "name": "Adroit Monitor",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "description": "Live Slurm status for Princeton Adroit (what I can use now, my jobs, the queue, GPUs) and the Orca agents on the login node (sessions, RAM and CPU, bots and their Homes), in the right sidebar, with a status bar item and notifications for jobs and agents.",
   "engines": {
     "orca": ">=1.4.291"
