@@ -254,7 +254,7 @@ const chtml = (v: ViewState = classView()): string => render(v, { web: false, is
 
 test('Class tab: four tabs, the plain note under the header, hero in use / cap and +N, jobs used / cap', () => {
   const h = chtml()
-  assert.ok(/CPU<\/button>.*GPU<\/button>.*Class<\/button>.*Agents/s.test(h) && h.includes('data-v="class" aria-pressed="true"'), 'CPU | GPU | Class | Agents')
+  assert.ok(/CPU<\/button>.*GPU<\/button>.*Class<\/button>.*Reef<\/button>.*Agents/s.test(h) && h.includes('data-v="class" aria-pressed="true"'), 'CPU | GPU | Class | Reef | Agents')
   assert.ok(h.indexOf(NOTE) > h.indexOf('</header>') && h.indexOf(NOTE) < h.indexOf('class="hero'), 'note sits under the header, above the hero')
   assert.ok(h.includes('<span class="hu">12</span><span class="hs"> / 32</span><small>cores (class)</small>'), 'caps are read from the partition data')
   // free usable on class nodes: 08 -> 20 idle, mem 344000/3200=107 -> 20; 13 -> 22; h11n1 -> 128 idle, 80 by memory; h11n7 -> 96 = 218; class cap left 20; short head 60

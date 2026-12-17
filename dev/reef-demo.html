@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reef demo frames</title>
+<script type="importmap">{"imports":{"/static/assets/render.js":"/plugin/src/panel/render.js","/static/assets/reef.js":"/plugin/src/panel/reef.js","/static/assets/reef-model.js":"/plugin/src/panel/reef-model.js","/static/assets/reef-sim.js":"/plugin/src/panel/reef-sim.js","/static/assets/reef-art.js":"/plugin/src/panel/reef-art.js","/static/assets/reef-view.js":"/plugin/src/panel/reef-view.js","/static/assets/morph.js":"/plugin/src/panel/morph.js","/static/assets/viz.js":"/plugin/src/panel/viz.js","/static/assets/agents-view.js":"/plugin/src/panel/agents-view.js","/static/assets/class-view.js":"/plugin/src/panel/class-view.js","/static/assets/agents-actions.js":"/plugin/src/panel/agents-actions.js"}}</script>
+<style>
+:root { --orca-foreground: #e6e6e6; --orca-background: #1b1c1f; --orca-muted-foreground: #9a9ca3; --orca-ring: #7aa7e8; --orca-input: #3a3c42; }
+html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-muted-foreground: #5f6168; --orca-ring: #3b78d4; --orca-input: #d4d6dc; }
+</style>
+<link rel="stylesheet" href="/plugin/src/panel/panel.css"><link rel="stylesheet" href="/static/web.css">
+<script>if (new URLSearchParams(location.search).get('still')) document.write('<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')</script>
+<script>if (new URLSearchParams(location.search).get('tank')) document.write('<style>body{padding:0!important}#app{gap:0!important;max-width:none!important}.head,.reef-cap,.reef-jobs,.foot{display:none!important}.reef{border-radius:0!important;box-shadow:none!important}.reefv{gap:0!important}</style>')</script>
+</head><body class="web"><script>if (new URLSearchParams(location.search).get("panel")) document.body.classList.remove("web")</script><div id="app"></div><pre id="dbg" style="color:#f88;white-space:pre-wrap"></pre>
+<script>window.addEventListener('error',e=>{document.getElementById('dbg').textContent+=e.message+' '+(e.filename||'')+':'+e.lineno+'\n'});window.addEventListener('unhandledrejection',e=>{document.getElementById('dbg').textContent+='rej '+e.reason+'\n'})</script>
+<script>document.write('<script src="' + ({ live: '/plugin/.orca/live-snapshot.js', reef: '/plugin/.orca/reef-snapshot.js' }[new URLSearchParams(location.search).get('snap')] ?? '/plugin/dev/mock-snapshot.js') + '"><\/script>')</script>
+<script type="module">
+// Deterministic Reef demo: ?T=seconds renders the tank at that moment of a scripted timeline (a submit, a hatch, a job that completes, one that runs out of memory),
+// ?reefstep=1 stops the animation loop; dev/reef-frames.sh calls this once per frame and ffmpeg joins the PNGs. Everything goes through the real sync path.
+const q = new URLSearchParams(location.search), T = Number(q.get('T') || 0)
+try { localStorage.setItem('adroit-web-ui', JSON.stringify({ theme: q.get('theme') || 'dark', fold: {}, view: 'reef' })) } catch {}
+document.documentElement.classList.add((q.get('theme') || 'dark') === 'light' ? 'light' : 'dark')
+await import('/static/app.js')
+const { reefDev } = await import('/static/assets/reef.js')
+const D = window.__ADROIT_SNAPSHOT, base = D.mine.jobs, nowS = () => Math.floor(Date.now() / 1000)
+const J = (id, name, state, o = {}) => ({ id, name, state, reason: '', partition: 'all', gpus: 0, elapsed_s: 300, limit: '4:00:00', qos: 'short', cpus: 4, mem: '12G', est_at: null, cpu_busy: null, mem_used_mb: null, ...o })
+const without = (id) => base.filter((j) => j.id !== id)
+const hist = (...h) => ({ ...D.slow, history: [...h, ...D.slow.history] })
+const H = (id, name, state) => ({ id, name, state, elapsed: '00:20:00', limit: '4:00:00', cpus: 4, gpus: 0, partition: 'all', end_at: nowS() - 1 })
+const timeline = [
+  { t: 1.0, mine: { jobs: [...base, J('4120006', 'fine-tune', 'RUNNING', { cpus: 12, cpu_busy: 9 })] } },
+  { t: 2.5, mine: { jobs: [...base.map((j) => (j.id === '4120005' ? { ...j, state: 'RUNNING', reason: '', elapsed_s: 2 } : j)), J('4120006', 'fine-tune', 'RUNNING', { cpus: 12, cpu_busy: 9 })] } },
+  { t: 4.5, mine: { jobs: [...without('4120002').map((j) => (j.id === '4120005' ? { ...j, state: 'RUNNING', elapsed_s: 2 } : j)), J('4120006', 'fine-tune', 'RUNNING', { cpus: 12 })] }, slow: hist(H('4120002', 'preprocess', 'COMPLETED')) },
+  { t: 6.2, mine: { jobs: [...without('4120002').filter((j) => j.id !== '4120003').map((j) => (j.id === '4120005' ? { ...j, state: 'RUNNING', elapsed_s: 2 } : j)), J('4120006', 'fine-tune', 'RUNNING', { cpus: 12 })] }, slow: hist(H('4120002', 'preprocess', 'COMPLETED'), H('4120003', 'sweep-lr', 'OUT_OF_MEMORY')) },
+]
+const tw = (t) => 10 + t * 0.9
+for (const s of timeline) if (s.t <= T) { reefDev.set(tw(s.t), s.t); window.__adroitApply({ sections: { mine: s.mine, ...(s.slow ? { slow: s.slow } : {}) }, meta: {} }) }
+reefDev.set(tw(T), T); reefDev.draw()
+document.title = 'ready'
+</script>
+</body></html>

@@ -3,8 +3,8 @@
 Right-sidebar panel (`gauge` icon), status bar item (`Adroit: 1 running · 0 pending`) and desktop notifications for
 my Slurm jobs on Princeton Adroit, fed by the `adroit-monitor` dashboard (`../server.py`, 127.0.0.1:8620 on the login node).
 
-## What it shows (v0.9)
-Four views, switched at the top with plain text buttons: **CPU**, **GPU** and **Class** (the Slurm "machine room", split by what you ask for, below) and **Agents** (the Orca sessions on the login node, further down). Pictures first; text is labels, one number per chart and hover tooltips
+## What it shows (v0.10)
+Five views, switched at the top with plain text buttons: **CPU**, **GPU** and **Class** (the Slurm "machine room", split by what you ask for, below), **Reef** (the same data as a living fish tank, below) and **Agents** (the Orca sessions on the login node, further down). Pictures first; text is labels, one number per chart and hover tooltips
 (design notes: `dev/design-0.8.md`, `dev/design-0.9.md`; font IBM Plex Sans, bundled in `src/panel/fonts/`, OFL). Colours: orange = mine / needs you; the cluster uses a small validated palette, blue = running, amber = waiting, aqua = free.
 
 Every section (all but the hero numbers) folds: click its header (chevron, a button with `aria-expanded`); a folded section keeps a one-line summary (People: "top jq3919 80 cores", Your limits: "nothing near a limit"). The state is kept per view, by the worker (plugin storage) in the panel and in localStorage on the web page; Settings has Fold all / Unfold all (the web footer too).
@@ -20,6 +20,18 @@ Each tab has one hero: "in use / your cap" (for example `0 / 80 cores (short)`, 
 
 ### Class tab (0.9.6)
 Partition class has its own per-user caps (read live from `scontrol`/`sacctmgr`: 32 cores and 2 running jobs at the time of writing) **on top of** the job's own QOS (short/medium/long/test), whose per-user caps are shared with partition all. Sections, all foldable: the one-line note under the header; hero "in use / 32 cores (class)" with "+N can start now" (N = the smallest of usable free cores on class nodes, the class cap left and the job-QOS headroom of the band with the most room, 0 at the running-job limit) and "jobs: used / 2"; **Class nodes** (one cell per core; nodes also in `all` tagged "all"; the node with the most memory outlined and labelled, e.g. "760 GB node"; free memory per node on hover); **Your class jobs** (running, waiting and finished in 24 h, cores per row); **Queue** (running + free = class cores, waiting beyond the tick); **Who uses class** (last 30 days by account kind student / grad / other, from one `sacct -a -r class` cached and refreshed at most every 30 min, plus cores running now by user); **Your use per QOS** (stacking diagram: my running cores per test/short/medium/long, in all and in class, against that QOS's cap, "N left"). Server: `fast.cls` (class squeue summary) and `slow.class30`.
+
+### Reef tab (0.10.0, "Adroit Reef")
+The cluster drawn as a fish tank on one Canvas2D element, from the data the other tabs already use (no new Slurm calls). Mapping, also in the tank's `?` legend (shown on first view, then hidden):
+* **Water**: clarity = free share of partition all (a busy cluster is murky and green); current and sway = queue pressure (cores waiting ahead of a new job; a waiting GPU counts as 8 cores). Calm, clear water = free cluster.
+* **Mine**: a running job is an orange koi (size ~ log2 cores, tail beat ~ cores busy from `sstat`, a GPU job gets a crest and a halo in its GPU type's hue); a waiting job is an egg on the sand that wobbles and hatches into a koi when the job starts.
+* **Others**: one small blue fish per user and node (the dashboard has no per-job list for other users), schools per user, at most 56 sprites (the rest fold into the school); 4+ GPUs = whale shark, MIG = small ray, 1-3 GPUs = a fish with a lantern on its tail. Waiting jobs drift in from the right as amber specks (dim = on hold, ring = GPU job).
+* **Seabed**: a coral per node of partition all (brighter = more free cores, my cores as orange polyps, a down node is dark), class-only nodes as dim rocks behind, the GPU reef with one lantern per GPU (aqua = free, orange = mine, blue = busy).
+* **Events**: a new job splashes in; waiting to running hatches; a job that finished `COMPLETED` swims up with a sparkle; FAILED, OUT_OF_MEMORY, TIMEOUT, NODE_FAIL bursts into red bubbles; a cancelled job or one `sacct` does not know yet fades quietly (success is never claimed without sacct saying so).
+* **Click or tap** any creature, coral or lantern for a card (job id, name, user, cores/GPUs, elapsed of limit, node). The jobs of mine are also buttons under the tank, so Tab reaches every koi and egg (the card follows focus; Esc closes it).
+* **Day and night**: tint follows the local hour (switch in the legend). Dark theme = deep night water with glow, light = bright lagoon.
+* **Cost and motion**: `requestAnimationFrame` only while the tab is on screen, the page visible and the panel not judged hidden (the 0.9.5 visibility logic); 30 fps when the browser says the battery is discharging; device-pixel-ratio aware (capped at 2); the picture steps its own quality down when frames are slow (above 9 ms on average: no marine snow or caustics; above 18 ms: the light shafts hold still), and asks for 30 or 20 frames per second when frames take over 12 or 22 ms; `prefers-reduced-motion` freezes it into a still picture that redraws when the data changes.
+Code: `reef-model.js` (data to creatures, events; pure and tested), `reef-sim.js` (layout and poses as functions of time), `reef-art.js` (shapes and light), `reef.js` (renderer, loop, click, legend), `reef-view.js` (markup). Notes: `dev/design-0.10.md`.
 
 ### Refresh policy (0.9.5)
 While the panel or page is visible the dashboard polls my jobs every 2 s and the cluster (and the agent scan) every 5 s; when every connected client is hidden it polls both every 30 s (`ADROIT_MONITOR_HIDDEN`), and with no client it sleeps. sacct, limits, quota and reservations keep their own cadence.
@@ -58,7 +70,7 @@ Requires Orca ≥ 1.4.291 (`whenHidden` on HTML panels).
 `orca plugin validate .` and `orca plugin test .`. On a machine without the Orca desktop install, `dev/run-tests.sh` runs the same tests
 (all but the worker test) with plain Node. Screenshots: run `python3 -m http.server 18765 --bind 127.0.0.1` in the repo root, then
 `dev/shot.sh <name> <width> <height> "theme=dark|light&state=live2|nojobs|gpufull|near|duo|offline[&open=1][&settings=1]" [web]`
-(headless Firefox; PNGs go to `.orca/shots/`, gitignored; `dev/shots-v07.sh` renders every state into `.orca/shots/v07/`; `dev/capture-live.sh` saves the running server's snapshot for `web.html?snap=live`). `dev/harness.html` mocks the panel↔worker messaging (`dev/mock.js`),
+(headless Firefox; PNGs go to `.orca/shots/`, gitignored; `dev/shots-v07.sh` renders every state into `.orca/shots/v07/`; `dev/capture-live.sh` saves the running server's snapshot for `web.html?snap=live`). Reef: `dev/reef-demo.html` + `dev/reef-frames.sh` render the scripted event demo frame by frame (GIF/WebM), `dev/reef-cpu.sh` measures the cost, `dev/gen-reef-snapshot.js` builds the screenshot data (`web.html?snap=reef`). `dev/harness.html` mocks the panel↔worker messaging (`dev/mock.js`),
 `dev/web.html` renders the web dashboard from `dev/mock-snapshot.js` (`dev/gen-mock-snapshot.py` rebuilds it from live Slurm data).
 
 ## Duo (v0.4)

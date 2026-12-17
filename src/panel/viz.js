@@ -272,7 +272,7 @@ export const sec = (k, title, number, body, tip = '', summary = '') => {
 
 
 /** The four views: cpu, gpu, class (Slurm) and agents. Old saved value "cluster" means cpu. */
-export const VIEWS = ['cpu', 'gpu', 'class', 'agents']
+export const VIEWS = ['cpu', 'gpu', 'class', 'reef', 'agents']
 export const viewOf = (ui) => (VIEWS.includes(ui?.view) ? ui.view : 'cpu')
 
 /** Disk quotas: bar of used against the soft limit, amber from 80 % (bytes or files). */

@@ -3,6 +3,7 @@
 import { render } from './render.js'
 import { patch, setPainted } from './morph.js'
 import { agentAct } from './agents-actions.js'
+import { reefSync } from './reef.js'
 
 const root = document.getElementById('app')
 let state = null
@@ -25,6 +26,7 @@ function paint() {
   const html = render(state, ui, Date.now())
   patch(root, html)
   setPainted(!!state)
+  if (state) reefSync(root, state, ui, { isHidden })   // the Reef tab's canvas; the loop pauses while the panel is hidden (isHidden is the 0.9.5 judgement)
 }
 
 /** Close / quit / update check go through the worker, which POSTs to the dashboard with the saved token. */

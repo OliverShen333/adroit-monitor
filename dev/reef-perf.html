@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reef perf</title>
+<script type="importmap">{"imports":{"/static/assets/render.js":"/plugin/src/panel/render.js","/static/assets/reef.js":"/plugin/src/panel/reef.js","/static/assets/reef-model.js":"/plugin/src/panel/reef-model.js","/static/assets/reef-sim.js":"/plugin/src/panel/reef-sim.js","/static/assets/reef-art.js":"/plugin/src/panel/reef-art.js","/static/assets/reef-view.js":"/plugin/src/panel/reef-view.js","/static/assets/morph.js":"/plugin/src/panel/morph.js","/static/assets/viz.js":"/plugin/src/panel/viz.js","/static/assets/agents-view.js":"/plugin/src/panel/agents-view.js","/static/assets/class-view.js":"/plugin/src/panel/class-view.js","/static/assets/agents-actions.js":"/plugin/src/panel/agents-actions.js"}}</script>
+<style>
+:root { --orca-foreground: #e6e6e6; --orca-background: #1b1c1f; --orca-muted-foreground: #9a9ca3; --orca-ring: #7aa7e8; --orca-input: #3a3c42; }
+html.light { --orca-foreground: #1f2024; --orca-background: #ffffff; --orca-muted-foreground: #5f6168; --orca-ring: #3b78d4; --orca-input: #d4d6dc; }
+</style>
+<link rel="stylesheet" href="/plugin/src/panel/panel.css"><link rel="stylesheet" href="/static/web.css">
+<script>if (new URLSearchParams(location.search).get('still')) document.write('<style>*,*::before,*::after{animation:none!important;transition:none!important}</style>')</script>
+<script>if (new URLSearchParams(location.search).get('tank')) document.write('<style>body{padding:0!important}#app{gap:0!important;max-width:none!important}.head,.reef-cap,.reef-jobs,.foot{display:none!important}.reef{border-radius:0!important;box-shadow:none!important}.reefv{gap:0!important}</style>')</script>
+</head><body class="web"><script>if (new URLSearchParams(location.search).get("panel")) document.body.classList.remove("web")</script><div id="app"></div><pre id="dbg" style="color:#f88;white-space:pre-wrap"></pre>
+<script>window.addEventListener('error',e=>{document.getElementById('dbg').textContent+=e.message+' '+(e.filename||'')+':'+e.lineno+'\n'});window.addEventListener('unhandledrejection',e=>{document.getElementById('dbg').textContent+='rej '+e.reason+'\n'})</script>
+<script>document.write('<script src="' + ({ live: '/plugin/.orca/live-snapshot.js', reef: '/plugin/.orca/reef-snapshot.js' }[new URLSearchParams(location.search).get('snap')] ?? '/plugin/dev/mock-snapshot.js') + '"><\/script>')</script>
+<script type="module">
+// CPU/frame-cost probe: runs the real Reef tab for ?secs seconds with its normal requestAnimationFrame loop, counts frames and POSTs reefStats to ?sink.
+const q = new URLSearchParams(location.search)
+try { localStorage.setItem('adroit-web-ui', JSON.stringify({ theme: q.get('theme') || 'dark', fold: {}, view: 'reef' })) } catch {}
+document.documentElement.classList.add((q.get('theme') || 'dark') === 'light' ? 'light' : 'dark')
+await import('/static/app.js')
+const { reefStats, reefDev } = await import('/static/assets/reef.js')
+let n = 0, t0 = performance.now(); const count = () => { n++; requestAnimationFrame(count) }; requestAnimationFrame(count)
+setTimeout(() => {
+  const st = reefStats(), secs = (performance.now() - t0) / 1000
+  fetch(q.get('sink') || 'http://127.0.0.1:18766/', { method: 'POST', body: JSON.stringify({ rafFps: +(n / secs).toFixed(1), drawFrames: st.frames, drawFps: +(st.frames / secs).toFixed(1), avgMs: +(st.ms / st.frames).toFixed(2), lastMs: +st.last.toFixed(2), worstMs: +st.worst.toFixed(2), prof: Object.fromEntries(Object.entries(reefDev.reef()?.prof ?? {}).map(([k, v]) => [k, +(v / Math.max(1, st.frames)).toFixed(2)])), fpsHint: st.fpsHint, q: st.q, running: st.running, reduced: st.reduced, fpsCap: st.fps, secs: +secs.toFixed(1) }) }).catch(() => {})
+}, Number(q.get('secs') || 20) * 1000)
+</script>
+</body></html>

@@ -34,6 +34,7 @@ function morph(from, to) {
   if (from.nodeType !== 1) return
   if (from.tagName === 'INPUT') { if (to.getAttribute('placeholder') !== from.getAttribute('placeholder')) from.setAttribute('placeholder', to.getAttribute('placeholder') ?? ''); if (from.type === 'checkbox') from.checked = to.hasAttribute('checked'); return }
   syncAttrs(from, to)
+  if (from.hasAttribute('data-keep')) return  // a canvas host: its children belong to a script (reef.js), not to the markup
   morphChildren(from, to)
 }
 
