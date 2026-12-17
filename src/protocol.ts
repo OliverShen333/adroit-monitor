@@ -140,6 +140,8 @@ export interface ViewState {
   storage: StorageView | null
   /** Slurm reservations that have not ended (maintenance windows); empty = no banner. */
   reservations: Reservation[]
+  /** What the dashboard's pollers are doing: live (my jobs and the cluster at their fast rate) or slowed while every client is hidden. */
+  cadence: { mode: 'fast' | 'slow' | 'idle'; mine: number; cluster: number; hidden_every: number } | null
   /** Plugin version the server runs, and the alert limits. */
   version: string
   alerts: AlertSettings
@@ -165,6 +167,7 @@ declare module 'orca' {
     'retry': { output: ViewState }
     'token.set': { input: { token: string }; output: { ok: boolean } }
     'notify.set': { input: { on: boolean }; output: { ok: boolean } }
+    'visibility.set': { input: { hidden: boolean }; output: { ok: boolean } }
     'fold.get': { input: Record<string, never>; output: { fold: Record<string, Record<string, boolean>> } }
     'fold.set': { input: { fold: Record<string, Record<string, boolean>> }; output: { ok: boolean } }
     'alerts.set': { input: Partial<AlertSettings>; output: { ok: boolean } }

@@ -48,3 +48,6 @@ Cluster is split into CPU and GPU tabs (`machineRoom` picks the pieces by tab; v
 
 ## 0.9.4
 From the Neon review: storage quotas, maintenance banner, GrpTRES on gpus too (and shown), a wait estimate that never calls `sbatch --test-only` (`wait_estimate` in server.py, from polled nodes, limits and the queue summary, each queue row now carries the three soonest-ending running jobs), class deduped and labelled, MaxSubmit badge at 70 %, Quit hardened (`protected()` in agents.py). Owner's hero: big `in use / cap (qos)`, `+N can start now` or `+0 now: reason`, bar in use orange + can-start green.
+
+## 0.9.5
+Per-client refresh rate: `Demand.mode()` is None (sleep), `fast` or `slow`; `Tier.set_base` switches the mine and cluster tiers (and the agent scan) between their fast rate and `ADROIT_MONITOR_HIDDEN` seconds, polling at once when going faster. Clients: SSE streams carry `cid` and the starting state, polling clients pass them on every snapshot request, and `POST /api/visibility` is the change report and heartbeat (poll-only entries expire after 90 s; a client without an id counts as visible). `meta.cadence` and the tick events tell the header tooltip.

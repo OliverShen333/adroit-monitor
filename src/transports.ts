@@ -29,6 +29,9 @@ export interface HttpDeps {
   request: (url: string, opts: any, cb: (res: any) => void) => any
   log: (m: string) => void
   watchdogMs?: number
+  /** This client's id and whether it is hidden right now: the dashboard polls at the fastest rate any connected client asks for, and slows down while all are hidden. */
+  clientId?: string
+  hidden?: () => boolean
 }
 
 export class HttpTransport implements Transport {
@@ -63,7 +66,8 @@ export class HttpTransport implements Transport {
     let settled = false
     const fail = (kind: 'offline' | 'auth', msg: string) => { if (!settled) { settled = true; this.retry(kind, msg) } }
     try {
-      this.req = this.d.request(base + '/events', { headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' } }, (res: any) => {
+      const q = this.d.clientId ? `?cid=${encodeURIComponent(this.d.clientId)}&h=${this.d.hidden?.() ? 1 : 0}` : ''
+      this.req = this.d.request(base + '/events' + q, { headers: { Authorization: 'Bearer ' + token, Accept: 'text/event-stream' } }, (res: any) => {
         if (res.statusCode === 401 || res.statusCode === 403) { res.resume(); return fail('auth', `Token rejected (HTTP ${res.statusCode}). Check the token in the panel.`) }
         if (res.statusCode !== 200) { res.resume(); return fail('offline', `Dashboard answered HTTP ${res.statusCode} at ${base}`) }
         let buf = ''

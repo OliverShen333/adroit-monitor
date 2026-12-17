@@ -59,6 +59,10 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   let hasToken = false
   let notify = true
   let flashTimer: any = null
+  // Visibility: the panel reports it (and pings every 10 s); no ping for 30 s counts as hidden (collapsed, closed, throttled). The dashboard then slows to 30 s.
+  const clientId = 'orca-' + Math.random().toString(36).slice(2, 10)
+  let panelHidden = true, lastPing = 0, sentHidden: boolean | null = null
+  const isHidden = (): boolean => panelHidden || Date.now() - lastPing > 30000
   let lastTickAt = 0
 
   const setting = async (key: string): Promise<any> => {
@@ -101,7 +105,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     },
     tick(meta) { mon.tick(meta); lastTickAt = Date.now(); void publish() },
     info(text) { if (tunnelInfo !== text) { tunnelInfo = text; void publish() } },
-    live() { lastTickAt = Date.now(); if (conn !== 'live') { conn = 'live'; error = ''; void publish() } },
+    live() { lastTickAt = Date.now(); if (sentHidden !== null && sentHidden !== isHidden()) void syncVisibility(); if (conn !== 'live') { conn = 'live'; error = ''; void publish() } },
     down(kind, message) {
       if (conn === kind && error === message) return
       conn = kind; error = message; void publish()
@@ -122,7 +126,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
     hasToken = !!(await orca.secrets.get(TOKEN_KEY).catch(() => null))
     transportName = await pickTransport()
     if (transportName !== 'http') {
-      const httpFor = (base: string) => new HttpTransport(sink, { url: async () => base, token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log })
+      const httpFor = (base: string) => new HttpTransport(sink, { url: async () => base, token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log, clientId, hidden: isHidden })
       transport = new TunnelTransport(sink, {
         host: async () => String(await setting('sshHost')), user: async () => String(await setting('sshUser')),
         port: async () => Number(await setting('tunnelPort')) || 8620, identity: async () => String(await setting('sshIdentity') ?? ''),
@@ -131,7 +135,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
         autoDuo: async () => (await setting('autoDuo')) !== false, duoGapMs: async () => Math.max(1, Number(await setting('duoGapMin')) || 10) * 60000
       })
     } else {
-      transport = new HttpTransport(sink, { url: async () => String(await setting('url')), token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log })
+      transport = new HttpTransport(sink, { url: async () => String(await setting('url')), token: () => orca.secrets.get(TOKEN_KEY), request, log: orca.log, clientId, hidden: isHidden })
     }
     transport.start()
     await publish()
@@ -159,6 +163,19 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   })
   orca.panels.handle('fold.get', async () => ({ fold: (await orca.storage.get('fold').catch(() => null)) ?? {} }))
   orca.panels.handle('fold.set', async (p: { fold: Record<string, Record<string, boolean>> }) => { await orca.storage.set('fold', p.fold as any); return { ok: true } })
+  /** Tell the dashboard when this client's visibility changes (the stream itself starts with the state at connect time). */
+  async function syncVisibility(force = false): Promise<void> {
+    const h = isHidden()
+    if (!force && sentHidden === h) return
+    sentHidden = h
+    const r = await dashPost('/api/visibility', { cid: clientId, hidden: h })
+    if (r.error || (r.status && r.status >= 400)) sentHidden = null   // try again next time
+  }
+  orca.panels.handle('visibility.set', async (p: { hidden: boolean }) => {
+    panelHidden = !!p.hidden; lastPing = Date.now()
+    await syncVisibility()
+    return { ok: true }
+  })
   orca.panels.handle('alerts.set', async (p: { ramMb?: number; waitMin?: number }) => {
     if (typeof p.ramMb === 'number') { alerts.ramMb = Math.max(0, Math.round(p.ramMb)); await orca.settings.set('ramAlertMb', alerts.ramMb) }
     if (typeof p.waitMin === 'number') { alerts.waitMin = Math.max(0, Math.round(p.waitMin)); await orca.settings.set('waitAlertMin', alerts.waitMin) }
@@ -198,6 +215,7 @@ export default function activate(orca: OrcaWorkerApi, deps: Deps = {}): void {
   // Quiet feed (no tick for 25 s while "live") counts as offline.
   stopAll = () => { transport?.stop(); clearInterval(dog); if (flashTimer) clearTimeout(flashTimer) }
   const dog = setInterval(() => {
+    void syncVisibility()   // a panel that stopped pinging becomes hidden here
     if (conn === 'live' && lastTickAt && Date.now() - lastTickAt > 25000) sink.down('offline', 'No data for 25 s')
     else if (conn === 'live') void publish() // refresh "checked Ns ago" in the status bar tooltip
   }, 5000)

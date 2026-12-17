@@ -30,6 +30,27 @@ function paint() {
 /** Close / quit / update check go through the worker, which POSTs to the dashboard with the saved token. */
 const call = (kind, body) => orca.plugin.request(kind === 'update' ? 'update.check' : 'agents.' + kind, body).catch((e) => ({ error: String(e?.message ?? e) }))
 
+// ---- visibility: tell the worker whether this panel can be seen, so the dashboard polls fast only while somebody looks ----
+// No Orca API for panel visibility or window focus was found in the plugin references available here, so the panel judges for itself: the page is not hidden (tab or window
+// minimized), the panel has a size and is on screen (collapsed sidebar or another panel shown gives it none). A ping every 10 s doubles as a heartbeat: the worker treats 30 s of silence as hidden.
+let lastSent = null
+function isHidden() {
+  return document.visibilityState !== 'visible' || window.innerWidth === 0 || window.innerHeight === 0 || root.getClientRects().length === 0 || seen === false
+}
+let seen = null
+function reportVisibility(force = false) {
+  const h = isHidden()
+  if (!force && h === lastSent) return
+  lastSent = h
+  void orca.plugin.request('visibility.set', { hidden: h }).catch(() => { lastSent = null })
+}
+document.addEventListener('visibilitychange', () => reportVisibility())
+window.addEventListener('pageshow', () => reportVisibility(true))
+window.addEventListener('resize', () => reportVisibility())
+try { new IntersectionObserver((e) => { seen = e[e.length - 1].isIntersecting; reportVisibility() }).observe(root) } catch { /* old webview: the other signals stay */ }
+setInterval(() => reportVisibility(true), 10000)
+reportVisibility(true)
+
 // ---- events -------------------------------------------------------------------
 root.addEventListener('click', async (e) => {
   const b = e.target instanceof Element ? e.target.closest('[data-act]') : null

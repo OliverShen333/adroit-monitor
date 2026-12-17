@@ -142,12 +142,19 @@ export function askText(u) {
 }
 
 // ------------------------------------------------------------------ chrome and states
+/** Header tooltip: how fast the dashboard is polling for this client. */
+export function cadenceText(v) {
+  const c = v.cadence
+  if (!c || c.mode === 'idle') return ''
+  return c.mode === 'slow' ? `slowed to ${c.hidden_every} s while hidden` : `live, jobs every ${c.mine} s, cluster every ${c.cluster} s`
+}
+
 function header(v, ui, now) {
   const stamp = v.conn === 'live' && v.checkedAt ? ago(v.checkedAt, now) : v.conn === 'live' ? '' : v.conn === 'connecting' ? 'Connecting…' : v.checkedAt ? `Last data ${ago(v.checkedAt, now)}` : 'No data yet'
   const view = viewOf(ui), n = needsYou(v)
   const tab = (id, label, extra = '') => `<button data-act="view" data-v="${id}" aria-pressed="${view === id}">${label}${extra}</button>`
   const nav = `<nav class="vsw" aria-label="View">${tab('cpu', 'CPU')}<i aria-hidden="true"></i>${tab('gpu', 'GPU')}<i aria-hidden="true"></i>${tab('agents', 'Agents', n ? `<b class="nd" role="img" aria-label="${n} need you" title="${n} need${n === 1 ? 's' : ''} you"></b>` : '')}</nav>`
-  return `<header class="head"><h1>Adroit</h1>${nav}<span class="ago num" data-t aria-live="off">${esc(stamp)}</span>
+  return `<header class="head"><h1>Adroit</h1>${nav}<span class="ago num" data-t aria-live="off" title="${esc(cadenceText(v))}">${esc(stamp)}</span>
 <button class="icon" data-act="retry" aria-label="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}" title="${ui.web ? 'Refresh' : 'Reconnect (sends a Duo push)'}">${I.refresh}</button>
 ${ui.web ? `<button class="icon" data-act="theme" aria-label="Switch to ${ui.isLight ? 'dark' : 'light'} theme" title="Switch theme">${ui.isLight ? I.moon : I.sun}</button>` : `<button class="icon" data-act="settings" aria-label="Settings" aria-pressed="${!!ui.settings}" title="Settings">${I.sliders}</button>`}</header>`
 }

@@ -23,6 +23,7 @@ export class Monitor {
   data: { mine: Json; fast: Json; slow: Json; limits: Json; trend: Json; agents: Json; bots: Json; agtrend: Json; storage: Json; errors: Json } = { mine: null, fast: null, slow: null, limits: null, trend: null, agents: null, bots: null, agtrend: null, storage: null, errors: {} }
   user = ''
   version = ''
+  cadence: ViewState['cadence'] = null
   /** Server `polled.mine` mapped to the client clock (ms), or the receipt time. */
   checkedAt: number | null = null
   lastChangeAt: number | null = null
@@ -43,6 +44,7 @@ export class Monitor {
     }
     if (meta?.user) this.user = meta.user
     if (meta?.version) this.version = String(meta.version)
+    if (meta?.cadence) this.cadence = meta.cadence
     this.tick(meta, now)
     if (changed.length) this.lastChangeAt = now
     this.markFlash(changed, now)
@@ -51,6 +53,7 @@ export class Monitor {
 
   /** Per-poll heartbeat: {now, polled|checked}. */
   tick(meta: Json, now = Date.now()): void {
+    if (meta?.cadence) this.cadence = meta.cadence
     const polled = meta?.polled ?? meta?.checked
     const sNow = meta?.now
     if (polled && typeof sNow === 'number') {
@@ -145,7 +148,7 @@ export class Monitor {
     const jobs = this.jobs(now)
     return {
       ...base, user: this.user, jobs, gpus: this.gpus(now), parts: this.parts(), nodeList: this.nodeList(), cluster: this.cluster(),
-      limits: this.data.limits ?? null, trend: this.data.trend ?? null, agents: this.data.agents ?? null, bots: this.data.bots ?? null, agtrend: this.data.agtrend ?? null, storage: this.data.storage ?? null, reservations: this.data.slow?.reservations ?? [], version: this.version,
+      limits: this.data.limits ?? null, trend: this.data.trend ?? null, agents: this.data.agents ?? null, bots: this.data.bots ?? null, agtrend: this.data.agtrend ?? null, storage: this.data.storage ?? null, reservations: this.data.slow?.reservations ?? [], version: this.version, cadence: this.cadence,
       alerts: base.alerts ?? { ramMb: 2048, waitMin: 10 }, recent: this.recent(now), queue: this.data.fast?.queue ?? null, myCpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.cpus, 0),
       myGpus: jobs.filter((j) => j.state === 'RUNNING').reduce((a, j) => a + j.gpus, 0),
       running: jobs.filter((j) => j.state === 'RUNNING').length, pending: jobs.filter((j) => j.state === 'PENDING').length,

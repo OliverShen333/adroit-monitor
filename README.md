@@ -18,6 +18,11 @@ Each tab has one hero: "in use / your cap" (for example `0 / 80 cores (short)`, 
 * **Your jobs**: timeline of elapsed vs limit; each row shows core cells, "1.4 of 2 cores busy" (live from `sstat`, every 15 s), GPUs and memory; waiting jobs dashed from Slurm's estimate with what they ask for; "N jobs finished in the last 24 h", each labelled.
 * **Queue**: one bar per resource in cores or GPUs. The solid part is the capacity from the node data (running blue + free aqua = the total, closed by a tick labelled "448 total"; CPU is partition all, matching `sinfo`); waiting is demand beyond it, a hatched amber extension after the tick (solid = ahead of a new job, hatched = blocked by its own limit or a dependency, "+N" when clipped); held and suspended jobs only in the tooltip. **People**, **Your limits**, **Last hour** (from the server ring buffer).
 
+### Refresh policy (0.9.5)
+While the panel or page is visible the dashboard polls my jobs every 2 s and the cluster (and the agent scan) every 5 s; when every connected client is hidden it polls both every 30 s (`ADROIT_MONITOR_HIDDEN`), and with no client it sleeps. sacct, limits, quota and reservations keep their own cadence.
+Each client sends an id and its visibility (`/events?cid=..&h=0|1`, `POST /api/visibility {cid, hidden}`); the server uses the fastest rate any client asks for and switches back to fast, with an immediate poll, the moment one becomes visible. A hidden page or panel stays connected, so the status bar and notifications keep working at 30 s.
+The web page is hidden when `document.hidden` or the window is blurred. The panel has no Orca API for visibility that I could find in the references on this host, so it judges itself (page visible, non-zero size, on screen) and pings the worker every 10 s; the worker treats 30 s of silence as hidden. The header tooltip says "live, jobs every 2 s, cluster every 5 s" or "slowed to 30 s while hidden".
+
 ### Added in 0.9.4
 * **Storage** (CPU tab, bottom): `checkquota` for `/home` and `/scratch/network` every 12 minutes (while a client is connected), amber from 80 % of the limit (bytes or files).
 * **Maintenance banner**: `scontrol show res` in the slow poll; drawn only when a reservation has not ended ("jobs whose time limit crosses it will wait").

@@ -226,3 +226,10 @@ test('v0.9.4: hero says +0 now with the reason; GrpTRES bar and submit badge in 
   assert.ok(/class="stb hot"/.test(m) && (m.match(/class="stb /g) ?? []).length === 2 && m.includes('near a limit') && m.includes('Above 80 % of the limit'), 'only home (91 %) is amber')
   assert.ok(!ghtml(v).includes('<span>Storage</span>'), 'storage lives on the CPU tab')
 })
+
+test('header tooltip says how fast it is live: every 2 s / 5 s, or slowed to 30 s while hidden', () => {
+  const v = view(); v.cadence = { mode: 'fast', mine: 2, cluster: 5, hidden_every: 30 }
+  assert.ok(html(v).includes('title="live, jobs every 2 s, cluster every 5 s"'))
+  v.cadence = { mode: 'slow', mine: 30, cluster: 30, hidden_every: 30 }; assert.ok(html(v).includes('title="slowed to 30 s while hidden"'))
+  v.cadence = null; assert.ok(html(v).includes('aria-live="off" title=""'))
+})

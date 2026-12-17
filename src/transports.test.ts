@@ -54,3 +54,12 @@ test('http transport: 401 is an auth error, missing token too, refused connectio
   assert.ok(r.ev.some((e) => e.includes('down:offline:Cannot reach http://x: ECONNREFUSED')))
 })
 
+
+test('http transport: the stream says who it is and whether it starts hidden, so the dashboard can pick its cadence', async () => {
+  for (const hidden of [true, false]) {
+    const r = recorder(); const f = fakeRequest(200)
+    const t = new HttpTransport(r.sink, { url: async () => 'http://127.0.0.1:8620', token: async () => 'tok', request: f.request, log: () => {}, clientId: 'orca-ab12', hidden: () => hidden })
+    t.start(); await tick(10); t.stop()
+    assert.equal(f.seen[0].url, `http://127.0.0.1:8620/events?cid=orca-ab12&h=${hidden ? 1 : 0}`)
+  }
+})

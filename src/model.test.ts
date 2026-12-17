@@ -87,3 +87,11 @@ test('time-limit progress, trend pass-through, finished-in-24h list, GPU holders
   assert.equal(v.recent[0].elapsedS, 93784)
   assert.ok(Array.isArray(v.gpus[0].holders))
 })
+
+test('cadence from the dashboard reaches the view (hello, tick and hb meta)', () => {
+  const mon = new Monitor()
+  mon.apply({ ...snap([]), cadence: { mode: 'fast', mine: 2, cluster: 5, hidden_every: 30 } } as any, 1000)
+  assert.equal(mon.view({ conn: 'live', transport: 't', error: '', notify: true, hasToken: true, tunnel: '' }, 1000).cadence?.mode, 'fast')
+  mon.tick({ now: 5, checked: {}, cadence: { mode: 'slow', mine: 30, cluster: 30, hidden_every: 30 } }, 2000)
+  assert.deepEqual(mon.view({ conn: 'live', transport: 't', error: '', notify: true, hasToken: true, tunnel: '' }, 2000).cadence, { mode: 'slow', mine: 30, cluster: 30, hidden_every: 30 })
+})
