@@ -14,7 +14,7 @@ import { scenario } from '/plugin/dev/mock.js'
 const q = new URLSearchParams(location.search)
 const theme = q.get('theme') || 'dark'
 document.documentElement.classList.add(theme)
-try { localStorage.setItem('adroit-ui', JSON.stringify({ theme, view: q.get('view') || 'cluster' })) } catch {}
+try { localStorage.setItem('adroit-ui', JSON.stringify({ theme, view: q.get('view') || 'cpu' })) } catch {}
 const state = scenario(q.get('state') || 'live2')
 window.orca = { on() {}, plugin: { request: async (m) => (m === 'fold.get' ? { fold: q.get('fold') ? { cluster: Object.fromEntries(q.get('fold').split(',').map((k) => [k, true])), agents: Object.fromEntries(q.get('fold').split(',').map((k) => [k, true])) } : {} } : m === 'state.get' || m === 'retry' ? state : { ok: true }), on() {} } }
 </script>

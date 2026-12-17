@@ -42,3 +42,6 @@ Deviations kept on purpose: tooltips are `title` attributes (the same text is th
 
 ## 0.9.2
 Sections fold (`sec()` in viz.js is shared by both views): header button with chevron and aria-expanded, folded = no body and a one-line summary in place of the number, so the header height does not change; chevron turns only when motion is allowed. State `ui.fold[view][key]`, persisted by the worker (`fold.get`/`fold.set`, storage:own) and in localStorage on the web page. Fold all / Unfold all act on the current view.
+
+## 0.9.3
+Cluster is split into CPU and GPU tabs (`machineRoom` picks the pieces by tab; views are cpu | gpu | agents, an old saved `cluster` means cpu; fold state is per tab). Hero = `used / total` where total = used + what can still start now (same min of free, QOS headroom and group cap as before), used in orange, the hover names the parts and the binding one. The trend ring gained `gwait` (waiting GPU jobs) for the GPU tab's last hour (an hour of history from before the upgrade is dropped once, the file format changed).

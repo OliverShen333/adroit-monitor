@@ -25,7 +25,7 @@ else {
   const { scenario } = await import('/plugin/dev/mock.js')
   const { render } = await import('/plugin/src/panel/render.js'), { patch } = await import('/plugin/src/panel/morph.js')
   const v = scenario(st)
-  patch(document.getElementById('app'), render(v, { web: !q.get('panel'), isLight: light, view: q.get('view') || 'cluster', filter: q.get('filter') || null }, Date.now()))
+  patch(document.getElementById('app'), render(v, { web: !q.get('panel'), isLight: light, view: q.get('view') || 'cpu', filter: q.get('filter') || null }, Date.now()))
 }
 </script>
 <script type="module">if (new URLSearchParams(location.search).get('open')) document.querySelectorAll('details').forEach((d) => (d.open = true))</script>

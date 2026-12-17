@@ -2,16 +2,16 @@
 // Closing a session and quitting an agent are two presses: the first asks the server what would happen (nothing is changed), the page shows exactly that, and only a separate second
 // press sends the one-time nonce the server handed out. The server refuses anything else, so this is a convenience, not the guard (see agents.py Confirm).
 /** Sections that can fold, per view. */
-export const FOLD_KEYS = { cluster: ['map', 'wall', 'jobs', 'queue', 'people', 'lim', 'hour'], agents: ['node', 'bots', 'projects', 'outside'] }
+export const FOLD_KEYS = { cpu: ['map', 'jobs', 'queue', 'people', 'lim', 'hour'], gpu: ['wall', 'jobs', 'queue', 'people', 'lim', 'hour'], agents: ['node', 'bots', 'projects', 'outside'] }
 const GUARD_MS = 600   // a double-click is one press, not two
 
 const why = (r) => (r.refused ?? []).map((x) => `${x.title || x.id}: ${x.why}`).join('; ')
 
 export async function agentAct(ui, act, el, call, paint = () => {}) {
   const d = el?.dataset ?? {}
-  if (act === 'view') { ui.view = d.v === 'agents' ? 'agents' : 'cluster'; return true }
+  if (act === 'view') { ui.view = d.v === 'agents' ? 'agents' : d.v === 'gpu' ? 'gpu' : 'cpu'; return true }
   if (act === 'fold' || act === 'fold-all' || act === 'unfold-all') {
-    const view = ui.view === 'agents' ? 'agents' : 'cluster', m = ((ui.fold ??= {})[view] ??= {})
+    const view = ui.view === 'agents' ? 'agents' : ui.view === 'gpu' ? 'gpu' : 'cpu', m = ((ui.fold ??= {})[view] ??= {})
     if (act === 'fold') { if (m[d.key]) delete m[d.key]; else m[d.key] = true }
     else for (const k of FOLD_KEYS[view]) { if (act === 'fold-all') m[k] = true; else delete m[k] }
     ui.foldChanged = true

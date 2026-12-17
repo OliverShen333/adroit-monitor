@@ -95,5 +95,5 @@ export function scenario(name) {
 /** Mock of the server's trend section: one point per 30 s for the last hour (the real one comes from server.py). */
 export function trend() {
   const n = 120, wave = (a, b, p) => Array.from({ length: n }, (_, i) => Math.max(0, Math.round((a + b * Math.sin(i / p) + 0.4 * b * Math.sin(i / (p / 3.1))) * 10) / 10))
-  return { step: 30, t: Array.from({ length: n }, (_, i) => Math.floor(now / 1000) - (n - 1 - i) * 30), free: wave(62, 20, 14), wait: wave(60, 14, 12).map(Math.round), gpu: wave(12.5, 1.2, 9).map((x) => Math.min(14, Math.round(x))), mine: Array.from({ length: n }, (_, i) => (i < 40 ? 0 : i < 90 ? 4 : 2)) }
+  return { step: 30, t: Array.from({ length: n }, (_, i) => Math.floor(now / 1000) - (n - 1 - i) * 30), free: wave(62, 20, 14), wait: wave(60, 14, 12).map(Math.round), gwait: wave(30, 8, 10).map(Math.round), gpu: wave(12.5, 1.2, 9).map((x) => Math.min(14, Math.round(x))), mine: Array.from({ length: n }, (_, i) => (i < 40 ? 0 : i < 90 ? 4 : 2)) }
 }

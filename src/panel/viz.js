@@ -77,14 +77,21 @@ function bullet(cap, used, can, free, title) {
   return `<div class="bl" role="img" aria-label="${esc(title)}" title="${esc(title)}"><i class="u" style="width:${p(used)}%"></i><i class="cn" style="left:${p(used)}%;width:${p(Math.min(can, Math.max(0, scale - used)))}%"></i>${free != null && used + free < scale ? `<i class="tk" style="left:${p(used + free)}%"></i>` : ''}</div>`
 }
 const BAND_NOTE = 'observed from jobs in the queue, not a published rule'
-function hero(v, hr) {
-  const c = hr?.cpu, g = hr?.gpu
-  const gt = g ? g.types.filter((t) => t.can > 0).map((t) => resWord(t.label)) : []
-  const ctip = c ? `Cores you can use now: ${c.can} = the smaller of ${c.free} idle cores in partition all and ${c.head ?? 'no cap'} left on your ${c.qos} limit${c.max_s ? ` (jobs up to ${span(c.max_s)}, ${BAND_NOTE})` : ''}.\nYou use ${c.used} of ${c.cap ?? 'no cap'} cores. Spread over many jobs and nodes this is available; one job fits on one node, at most ${c.node?.best ?? '?'} cores${c.node?.names?.length ? ` (${c.node.names.map(shortNode).join(', ')})` : ''}.` : ''
-  const gtip = g ? `GPUs you can start now: ${g.can}${gt.length ? ` (${gt.join(', ')})` : ''}, ${g.qos} queue${g.max_s ? `, jobs up to ${span(g.max_s)} (${BAND_NOTE})` : ''}.\nYou use ${g.used} of ${g.cap ?? 'no cap'}; ${g.free} are free on the cluster.` : ''
-  const glabel = gt.length ? gt.join(' / ') : g && g.free === 0 ? 'GPU · none free' : g && g.head === 0 ? 'GPU · at your limit' : 'GPU'
-  return `<div class="hero"><div class="hb" title="${esc(ctip)}"><b class="big num ${c && c.can ? 'go' : 'no'}">${c ? c.can : '–'}</b><span class="hl">cores you can use now</span>${c ? bullet(c.cap, c.used, c.can, c.free, `${c.used} of ${c.cap ?? '∞'} used, ${c.can} can start`) : ''}</div>
-<div class="hb" title="${esc(gtip)}"><b class="big num ${g && g.can ? 'go' : 'no'}">${g ? g.can : '–'}</b><span class="hl">${esc(glabel)}</span>${g ? bullet(g.cap, g.used, g.can, g.free, `${g.used} of ${g.cap ?? '∞'} used, ${g.can} can start`) : ''}</div></div>`
+/** One hero per tab: "in use / total you can use now" = what my running jobs use, and that plus what I can still start now (the smaller of free on the cluster and my best QOS headroom). */
+function hero(v, hr, kind) {
+  const gpu = kind === 'gpu', m = gpu ? hr?.gpu : hr?.cpu
+  const gpuJobsCpu = sum(v.jobs.filter((j) => j.state === 'RUNNING' && j.gpus > 0).map((j) => j.cpus))
+  const used = gpu ? v.myGpus : Math.max(0, v.myCpus - gpuJobsCpu), unit = gpu ? 'GPUs' : 'cores'
+  const total = m ? used + m.can : used
+  let tip = ''
+  if (m) {
+    const lims = [['free on the cluster', m.free], [`left on your ${m.qos} limit`, m.head], ...(m.grp != null ? [['left on the group cap', m.grp]] : [])].filter(([, x]) => x != null)
+    const bind = lims.reduce((a, b) => (b[1] < a[1] ? b : a))
+    const types = gpu ? m.types.filter((t) => t.can > 0).map((t) => resWord(t.label)) : []
+    tip = `In use now: ${used} ${unit} (your running ${gpu ? 'GPU jobs' : 'jobs without a GPU'}).\nStill startable now: ${m.can} = the smaller of ${lims.map(([n, x]) => `${x} ${n}`).join(' and ')}; ${bind[0]} binds.${gpu && types.length ? `\nFree types: ${types.join(', ')}.` : ''}\nTotal you can use now: ${total}${m.max_s ? ` (jobs up to ${span(m.max_s)}, ${BAND_NOTE})` : ''}.${gpu ? '' : `\nOne job fits one node: at most ${m.node?.best ?? '?'} cores${m.node?.names?.length ? ` (${m.node.names.map(shortNode).join(', ')})` : ''}.`}`
+  }
+  const label = gpu && m && m.free === 0 && !used ? 'in use / total you can use now · none free' : 'in use / total you can use now'
+  return `<div class="hero one"><div class="hb" title="${esc(tip)}"><b class="big num ${m && total ? '' : 'no'}"><span class="hu">${m ? used : '–'}</span><span class="hs"> / ${m ? total : '–'}</span><small>${unit}</small></b><span class="hl">${label}</span>${m ? bullet(m.cap, m.used, m.can, m.free, `${used} in use, ${m.can} more startable`) : ''}</div></div>`
 }
 function limitRows(v) {
   const L = v.limits
@@ -157,14 +164,14 @@ const plural = (n, one, many = one + 's') => `${n}\u00a0${n === 1 ? one : many}`
 /** Queue: one bar per resource, in cores or GPUs. The solid part is the capacity, running (blue) + free (aqua) = the total, closed by a tick labelled with it (448 total).
  *  Waiting is demand beyond the capacity, drawn after the tick as a hatched amber extension (solid amber = ahead of a new job, hatched = blocked by its own limit or a dependency);
  *  an extension longer than the capacity is clipped and the rest is a "+N". Jobs on hold and suspended jobs are only in the tooltip. CPU has its own scale, GPU rows share one. */
-function queueBars(v, freeCores) {
+function queueBars(v, freeCores, only) {
   const q = v.queue
   if (!q) return ''
   const empty = (key, kind) => ({ key, kind, unit: kind === 'cpu' ? 'cores' : 'GPUs', ...Object.fromEntries(['run', 'wait', 'limit', 'dep', 'other', 'held', 'susp'].map((k) => [k, { n: 0, u: 0 }])) })
   const byKey = Object.fromEntries(q.rows.map((r) => [r.key, r]))
   const gpu = Object.fromEntries(v.gpus.map((g) => [g.label, g]))
   const list = [byKey.CPU ?? empty('CPU', 'cpu'), ...v.gpus.map((g) => byKey[g.label] ?? empty(g.label, 'gpu')), ...(byKey.GPU ? [byKey.GPU] : [])]
-  const all = list.map((r) => {
+  const all = list.filter((r) => !only || r.kind === only).map((r) => {
     const wait = r.wait.u + r.limit.u + r.dep.u + r.other.u
     const cap = r.cap ?? (r.key === 'GPU' ? null : r.kind === 'cpu' ? { run: r.run.u, free: freeCores, total: r.run.u + freeCores } : gpu[r.key] ? { run: gpu[r.key].used, free: gpu[r.key].free, total: gpu[r.key].total } : { run: r.run.u, free: 0, total: r.run.u })
     const total = cap?.total ?? 0, ext = Math.min(wait, total || wait)
@@ -189,12 +196,20 @@ function queueBars(v, freeCores) {
 function bars(list, me, max, tipOf, valOf) {
   return list.map((x) => `<div class="ur ${x.u === me ? 'me' : ''}" title="${esc(tipOf(x))}"><span class="ul" translate="no">${esc(x.u === me ? 'you' : x.u)}</span><div class="ub"><i style="width:${(100 * valOf(x)) / max}%"></i></div><span class="un num">${valOf(x)}</span></div>`).join('')
 }
-function people(v, n) {
-  const run = v.queue?.cpu_users ?? [], wait = v.queue?.users ?? []
+/** CPU tab: cores running and CPU jobs waiting. GPU tab: GPUs held (from the GPU holders) and users waiting for GPUs. */
+function people(v, n, kind) {
   const pick = (list) => { const l = list.slice(0, n), m = list.find((x) => x.u === v.user); if (m && !l.includes(m)) l.push(m); return l }
-  const a = pick(run), b = wait.slice(0, n)
-  return `${a.length ? `<div class="us run"><div class="gk">cores running</div>${bars(a, v.user, Math.max(1, ...a.map((x) => x.cores)), (x) => `${x.u === v.user ? 'You' : x.u}: ${x.cores} cores in ${x.jobs} jobs on partition all`, (x) => x.cores)}</div>` : ''}
-${b.length ? `<div class="us wait"><div class="gk">jobs waiting</div>${bars(b, v.user, Math.max(1, ...b.map((x) => x.jobs)), (x) => `${x.u === v.user ? 'You' : x.u}: ${askText(x)}${x.held ? `; ${x.held} more on hold` : ''}`, (x) => x.jobs)}</div>` : ''}`
+  const section = (cls, label, list, tipOf, valOf) => (list.length ? `<div class="us ${cls}"><div class="gk">${label}</div>${bars(list, v.user, Math.max(1, ...list.map(valOf)), tipOf, valOf)}</div>` : '')
+  const waiting = v.queue?.users ?? []
+  if (kind === 'gpu') {
+    const held = {}
+    for (const g of v.gpus) for (const h of g.holders ?? []) { const x = (held[h.u] ??= { u: h.u, gpus: 0, jobs: 0, types: new Set() }); x.gpus += h.g; x.jobs++; x.types.add(g.label) }
+    const holders = pick(Object.values(held).sort((a, b) => b.gpus - a.gpus || a.u.localeCompare(b.u)))
+    return `${section('run', 'GPUs held', holders, (x) => `${x.u === v.user ? 'You' : x.u}: ${x.gpus} GPUs in ${plural(x.jobs, 'job')} (${[...x.types].map(resWord).join(', ')})`, (x) => x.gpus)}
+${section('wait', 'jobs waiting for GPUs', waiting.filter((x) => x.gpus > 0).slice(0, n), (x) => `${x.u === v.user ? 'You' : x.u}: ${askText(x)}${x.held ? `; ${x.held} more on hold` : ''}`, (x) => x.jobs)}`
+  }
+  return `${section('run', 'cores running', pick(v.queue?.cpu_users ?? []), (x) => `${x.u === v.user ? 'You' : x.u}: ${x.cores} cores in ${x.jobs} jobs on partition all`, (x) => x.cores)}
+${section('wait', 'CPU jobs waiting', waiting.filter((x) => !x.gpus).slice(0, n), (x) => `${x.u === v.user ? 'You' : x.u}: ${askText(x)}${x.held ? `; ${x.held} more on hold` : ''}`, (x) => x.jobs)}`
 }
 
 // ------------------------------------------------------------------ last hour (server ring buffer)
@@ -202,7 +217,7 @@ const HOUR = 3600
 /** Area chart of one trend series over the last hour. Gaps (nobody was watching, so nothing was polled) stay gaps. Hover bins are 1/30 of the window. The window is the hour, or less while the server has not collected an hour yet. */
 export function area(trend, key, now, { max, win = HOUR, fmt = (x) => `${Math.round(x)}`, cls = '' } = {}) {
   const t0 = now / 1000 - win
-  const pts = trend ? trend.t.map((t, i) => [t, trend[key][i]]).filter(([t, y]) => t >= t0 && typeof y === 'number') : []
+  const pts = trend && trend[key] ? trend.t.map((t, i) => [t, trend[key][i]]).filter(([t, y]) => t >= t0 && typeof y === 'number') : []
   if (pts.length < 4) return `<div class="ar empty" title="Collecting: the server keeps the last hour while a page or panel is open"></div>`
   const top = max ?? Math.max(1, ...pts.map((p) => p[1])) * 1.15
   const X = (t) => ((t - t0) / win) * 300, Y = (y) => 54 - 52 * Math.min(1, Math.max(0, y / top))
@@ -225,13 +240,16 @@ export function area(trend, key, now, { max, win = HOUR, fmt = (x) => `${Math.ro
   return `<svg class="ar ${cls}" viewBox="0 0 300 56" preserveAspectRatio="none" role="img" aria-label="last hour, now ${esc(fmt(pts[pts.length - 1][1]))}"><path class="af" d="${fill}"/><path class="al" d="${line}" vector-effect="non-scaling-stroke"/>${bins.join('')}</svg>`
 }
 export const haveSpan = (T, now) => (T?.t?.length ? Math.min(HOUR, now / 1000 - T.t[0]) : 0)
-function lastHour(v, now, freeAll) {
+function lastHour(v, now, freeAll, kind) {
   const c = v.cluster, T = v.trend
   const have = haveSpan(T, now), win = Math.max(300, have)
   const ch = (label, value, body) => `<div class="mc"><div class="mh"><span>${esc(label)}</span><b class="num">${value}</b></div>${body}</div>`
+  if (kind === 'gpu') {
+    const gw = v.queue ? sum(v.queue.rows.filter((r) => r.kind === 'gpu').map((r) => r.wait.n + r.limit.n + r.dep.n + r.other.n)) : '–'
+    return `<div class="mini">${ch('busy GPUs', c?.gpuTotal ? c.gpuUsed : '–', area(T, 'gpu', now, { win, cls: 'run', max: c?.gpuTotal || undefined, fmt: (x) => `${Math.round(x)} GPUs busy` }))}
+${ch('waiting GPU jobs', gw, area(T, 'gwait', now, { win, cls: 'wait', fmt: (x) => `${Math.round(x)} GPU jobs waiting` }))}</div>`
+  }
   return `<div class="mini">${ch('free cores', freeAll, area(T, 'free', now, { win, cls: 'free', fmt: (x) => `${Math.round(x)} cores free in partition all` }))}
-${ch('waiting jobs', v.queue ? v.queue.waiting : '–', area(T, 'wait', now, { win, cls: 'wait', fmt: (x) => `${Math.round(x)} jobs waiting` }))}
-${ch('busy GPUs', c?.gpuTotal ? c.gpuUsed : '–', area(T, 'gpu', now, { win, cls: 'run', max: c?.gpuTotal || undefined, fmt: (x) => `${Math.round(x)} GPUs busy` }))}
 ${ch('your cores', v.myCpus, area(T, 'mine', now, { win, cls: 'me', max: Math.max(4, ...(T?.mine ?? [0])) * 1.1, fmt: (x) => `${Math.round(x)} of your cores in use` }))}</div>`
 }
 
@@ -247,29 +265,46 @@ export const sec = (k, title, number, body, tip = '', summary = '') => {
 }
 
 
+/** The three views: cpu, gpu (Slurm) and agents. Old saved value "cluster" means cpu. */
+export const viewOf = (ui) => (ui?.view === 'agents' ? 'agents' : ui?.view === 'gpu' ? 'gpu' : 'cpu')
+
 export function machineRoom(v, ui, now) {
-  setCtx(ui, 'cluster')
+  const kind = viewOf(ui) === 'gpu' ? 'gpu' : 'cpu'
+  setCtx(ui, kind)
   const hr = headroom(v), web = !!ui.web
   const allNodes = v.nodeList.filter((n) => n.partitions.split(',').includes('all')).sort(nodeSort)
   const gpuOnly = v.nodeList.filter((n) => n.partitions.split(',').includes('gpu') && !n.partitions.split(',').includes('all') && !n.bad)
   const up = allNodes.filter((n) => !n.bad)
   const freeAll = sum(up.map((n) => Math.max(0, n.cpuTotal - n.cpuAlloc)))
   const gpuNodeIdle = sum(gpuOnly.map((n) => Math.max(0, n.cpuTotal - n.cpuAlloc)))
-  const canBy = Object.fromEntries((hr?.gpu?.types ?? []).map((t) => [t.label, t.can]))
-  const gpus = v.gpus.map((g) => gpuGroup(g, v, canBy[g.label] ?? 0)).join('')
-  const map = sec('map', 'Cores', allNodes.length ? `${freeAll} free` : '', `<div class="nmap">${allNodes.map((n) => nodeBlock(n, v)).join('')}</div>${legend([['c-m', 'yours'], ['c-o1', 'others'], ['c-f', 'free'], ['c-b', 'no memory']])}${classBlock(v)}`, 'Idle cores in partition all')
-  const gnote = gpuNodeIdle ? `<div class="gnote" title="The GPU nodes' CPU cores can only be used together with a GPU, so they are not counted in your cores.">GPU nodes: ${gpuNodeIdle} idle CPU cores, usable only with a GPU</div>` : ''
-  const wall = v.gpus.length ? sec('wall', 'GPUs', `${sum(v.gpus.map((g) => g.free))} free`, `<div class="wall">${gpus}</div>${legend([['t-m', 'yours'], ['t-o', 'busy'], ['t-f', 'free'], ['t-fc', 'you can start']])}${gnote}`, 'Free GPUs of all types') : ''
-  const nRun = v.jobs.filter((j) => j.state === 'RUNNING').length, nWait = v.jobs.filter((j) => j.state === 'PENDING').length
-  const jobs = sec('jobs', 'Your jobs', '', jobsGantt(v, now), '', nRun + nWait ? `${nRun} running, ${nWait} waiting` : 'none running')
-  const cpuRow = v.queue?.rows.find((r) => r.key === 'CPU')
-  const queue = v.queue ? sec('queue', 'Queue', cpuRow ? `${plural(cpuRow.wait.u, 'core')} ahead` : '', queueBars(v, freeAll), 'Cores waiting for the cluster (not blocked by a limit or dependency, not on hold): ahead of a new CPU job') : ''
-  const ppl = v.queue ? sec('people', 'People', '', people(v, web ? 8 : 5), '', v.queue.cpu_users?.[0] ? `top ${v.queue.cpu_users[0].u === v.user ? 'you' : v.queue.cpu_users[0].u} ${v.queue.cpu_users[0].cores} cores` : 'nobody running') : ''
-  const lim = limitRows(v)
+  const mineJobs = v.jobs.filter((j) => (kind === 'gpu' ? j.gpus > 0 : !j.gpus)), mineRecent = (v.recent ?? []).filter((r) => (kind === 'gpu' ? r.gpus > 0 : !r.gpus))
+  const nRun = mineJobs.filter((j) => j.state === 'RUNNING').length, nWait = mineJobs.filter((j) => j.state === 'PENDING').length
+  const jobs = sec('jobs', kind === 'gpu' ? 'Your GPU jobs' : 'Your jobs', '', jobsGantt({ ...v, jobs: mineJobs, recent: mineRecent }, now), '', nRun + nWait ? `${nRun} running, ${nWait} waiting` : 'none running')
+  const lim = limitRows(v).filter((r) => (kind === 'gpu') === r.name.startsWith('gpu'))
   const limits = lim.length ? sec('lim', 'Your limits', '', `<div class="lm">${lim.map((r) => `<div class="lr" title="${esc(limTip(r))}"><span class="ln" translate="no">${esc(r.name)}</span>${bullet(r.cap, r.used, r.can, r.free, limTip(r))}<span class="lv num">${r.used}/${r.cap}</span></div>`).join('')}${legend([['u', 'used'], ['cn', 'can start'], ['tk', 'cluster free']])}</div>`, '', (() => { const near = lim.filter((r) => r.cap > 0 && r.used / r.cap >= 0.8); return near.length ? near.map((r) => `${r.name} ${r.used}/${r.cap}`).join(', ') + ' near' : 'nothing near a limit' })()) : ''
   const have = haveSpan(v.trend, now)
-  const hour = sec('hour', 'Last hour', have < 3300 ? `${Math.max(1, Math.round(have / 60))} min so far` : '', lastHour(v, now, freeAll), 'The server keeps the last hour while a page or panel is open', `${freeAll} free, ${v.queue ? v.queue.waiting : 0} waiting`)
-  const h = hero(v, hr)
-  if (!web) return `<div class="viz">${h}${map}${wall}${jobs}${queue}${ppl}${limits}${hour}</div>`
-  return `<div class="viz va-cols"><div class="va-1">${h}${map}</div><div class="va-2">${wall}${jobs}${queue}${hour}</div><div class="va-3">${ppl}${limits}</div></div>`
+  const hourNote = have < 3300 ? `${Math.max(1, Math.round(have / 60))} min so far` : ''
+  const h = hero(v, hr, kind)
+  let page, side
+  if (kind === 'cpu') {
+    const map = sec('map', 'Cores', allNodes.length ? `${freeAll} free` : '', `<div class="nmap">${allNodes.map((n) => nodeBlock(n, v)).join('')}</div>${legend([['c-m', 'yours'], ['c-o1', 'others'], ['c-f', 'free'], ['c-b', 'no memory']])}${classBlock(v)}`, 'Idle cores in partition all')
+    const cpuRow = v.queue?.rows.find((r) => r.key === 'CPU')
+    const queue = v.queue ? sec('queue', 'Queue', cpuRow ? `${plural(cpuRow.wait.u, 'core')} ahead` : '', queueBars(v, freeAll, 'cpu'), 'Cores waiting for the cluster (not blocked by a limit or dependency, not on hold): ahead of a new CPU job') : ''
+    const top = v.queue?.cpu_users?.[0]
+    const ppl = v.queue ? sec('people', 'People', '', people(v, web ? 8 : 5, 'cpu'), '', top ? `top ${top.u === v.user ? 'you' : top.u} ${top.cores} cores` : 'nobody running') : ''
+    const hour = sec('hour', 'Last hour', hourNote, lastHour(v, now, freeAll, 'cpu'), 'The server keeps the last hour while a page or panel is open', `${freeAll} free, you ${v.myCpus} cores`)
+    page = { main: [h, map], mid: [jobs, queue, hour], side: [ppl, limits], order: [jobs, queue, ppl, limits, hour] }
+  } else {
+    const canBy = Object.fromEntries((hr?.gpu?.types ?? []).map((t) => [t.label, t.can]))
+    const gnote = gpuNodeIdle ? `<div class="gnote" title="The GPU nodes' CPU cores can only be used together with a GPU, so they are not counted in your cores.">GPU nodes: ${gpuNodeIdle} idle CPU cores, usable only with a GPU</div>` : ''
+    const wall = v.gpus.length ? sec('wall', 'GPUs', `${sum(v.gpus.map((g) => g.free))} free`, `<div class="wall">${v.gpus.map((g) => gpuGroup(g, v, canBy[g.label] ?? 0)).join('')}</div>${legend([['t-m', 'yours'], ['t-o', 'busy'], ['t-f', 'free'], ['t-fc', 'you can start']])}${gnote}`, 'Free GPUs of all types') : ''
+    const gRows = (v.queue?.rows ?? []).filter((r) => r.kind === 'gpu')
+    const ahead = sum(gRows.map((r) => r.wait.u))
+    const queue = v.queue ? sec('queue', 'Queue', `${plural(ahead, 'GPU')} ahead`, queueBars(v, freeAll, 'gpu'), 'GPUs requested by jobs waiting for the cluster (not blocked by a limit or dependency, not on hold)') : ''
+    const ppl = v.queue ? sec('people', 'People', '', people(v, web ? 8 : 5, 'gpu'), '', (() => { const h = {}; for (const g of v.gpus) for (const x of g.holders ?? []) h[x.u] = (h[x.u] ?? 0) + x.g; const t = Object.entries(h).sort((a, b) => b[1] - a[1])[0]; return t ? `top ${t[0] === v.user ? 'you' : t[0]} ${t[1]} GPUs` : 'no GPUs in use' })()) : ''
+    const hour = sec('hour', 'Last hour', hourNote, lastHour(v, now, freeAll, 'gpu'), 'The server keeps the last hour while a page or panel is open', `${v.cluster?.gpuUsed ?? '–'} busy GPUs`)
+    page = { main: [h, wall], mid: [jobs, queue, hour], side: [ppl, limits], order: [jobs, queue, ppl, limits, hour] }
+  }
+  if (!web) return `<div class="viz">${page.main.join('')}${page.order.join('')}</div>`
+  return `<div class="viz va-cols"><div class="va-1">${page.main.join('')}</div><div class="va-2">${page.mid.join('')}</div><div class="va-3">${page.side.join('')}</div></div>`
 }

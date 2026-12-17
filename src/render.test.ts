@@ -28,6 +28,8 @@ function view(): ViewState {
 }
 const ui = { web: false, isLight: false }
 const html = (v: ViewState = view(), u = ui): string => render(v, u, NOW)
+const gui = { ...ui, view: 'gpu' }
+const ghtml = (v: ViewState = view()): string => render(v, gui, NOW)
 
 test('headroom: each number is min(free, my limit left); one node bounds a CPU job', () => {
   const r = headroom(view())!
@@ -39,8 +41,12 @@ test('headroom: each number is min(free, my limit left); one node bounds a CPU j
 test('the default view is pictures: no paragraphs, no headings written as sentences', () => {
   const h = html()
   assert.ok(!/<p[ >]/.test(h), 'no paragraphs')
-  assert.ok(h.includes('class="big num go">12<') && h.includes('cores you can use now'))
-  for (const t of ['Cores', 'GPUs', 'Your jobs', 'Your limits', 'Last hour']) assert.ok(new RegExp(`<span>${t}</span>`).test(h), t)
+  assert.ok(h.includes('<span class="hu">6</span><span class="hs"> / 18</span>') && h.includes('in use / total you can use now'), 'CPU hero: in use / total you can use now (6 in use + 12 startable)')
+  assert.ok(h.includes('In use now: 6 cores') && h.includes('the smaller of 227 free on the cluster and 12 left on your medium limit; left on your medium limit binds') && h.includes('Total you can use now: 18'), 'hover gives the parts and what binds')
+  for (const t of ['Cores', 'Your jobs', 'Your limits', 'Last hour']) assert.ok(new RegExp(`<span>${t}</span>`).test(h), t)
+  assert.ok(!h.includes('<span>GPUs</span>') && !h.includes('class="wall"'), 'the GPU wall is on the GPU tab')
+  const g = ghtml()
+  assert.ok(g.includes('<span class="hu">1</span><span class="hs"> / 4</span><small>GPUs</small>') && g.includes('<span>GPUs</span>') && g.includes('<span>Your GPU jobs</span>') && !g.includes('class="nmap"'))
 })
 
 test('node map: one cell per core, mine in the accent, memory-starved nodes hatched, fitting node outlined', () => {
@@ -56,16 +62,17 @@ test('node map: one cell per core, mine in the accent, memory-starved nodes hatc
   assert.ok(block('h12n3').includes('c-x'), 'drained nodes are drawn dimmed')
 })
 
-test('GPU-node cores are one line in the GPU section, not a waffle; class is a muted compact block and is not counted', () => {
-  const h = html()
+test('GPU-node cores are one line in the GPU section, not a waffle; class is a muted compact block on the CPU tab and is not counted', () => {
+  const h = ghtml()
   assert.ok(!h.includes('GPU nodes <em>') && !h.includes('h11g1'), 'no map of the GPU nodes')
   assert.ok(h.includes('GPU nodes: 56 idle CPU cores, usable only with a GPU') && h.indexOf('GPU nodes:') > h.indexOf('<span>GPUs'))
-  assert.ok(h.includes('class <em>(rules unconfirmed)</em>') && h.includes('30 free'))
-  assert.ok(h.includes('class="big num go">12<'), 'hero unchanged by class cores')
+  const c = html()
+  assert.ok(c.includes('class <em>(rules unconfirmed)</em>') && c.includes('30 free') && !c.includes('GPU nodes:'))
+  assert.ok(c.includes('class="hs"> / 18<'), 'hero unchanged by class cores')
 })
 
 test('GPU wall: my tile first in the accent, hover names the user and time left, waiting badge per type', () => {
-  const h = html()
+  const h = ghtml()
   const a100 = h.split('<div class="gg"').find((x) => x.includes('>A100<'))!
   assert.ok(/class="t-m" role="img" aria-label="A100: You: 1h\u00a030m left of the time limit" title=/.test(a100), a100.slice(0, 600))
   assert.ok(a100.includes('ann: 30m') && a100.includes('class="t-fc"'), 'ann holds 2, free tile is orange outline when my limits allow it')
@@ -79,8 +86,8 @@ test('your jobs: running and waiting on the timeline (dashed with the estimate);
   const v = view()
   v.jobs = [{ id: '1', name: 'train', state: 'RUNNING', reason: '', partition: 'gpu', gpus: 1, startMs: NOW - 3600e3, usedPct: 25, limit: '4:00:00', qos: 'gpu-short', cpus: 4, mem: '8G', flash: false, estAt: null },
     { id: '2', name: 'eval', state: 'PENDING', reason: 'Priority', partition: 'gpu', gpus: 1, startMs: null, usedPct: null, limit: '12:00:00', qos: 'gpu-medium', cpus: 4, mem: '8G', flash: false, estAt: NOW + 135 * 60e3 }]
-  v.recent = [{ id: '3', name: 'old-done', state: 'COMPLETED', elapsedS: 4000, endMs: NOW - 7200e3, cpus: 2, gpus: 0 }, { id: '4', name: 'oops', state: 'FAILED', elapsedS: 60, endMs: NOW - 3600e3, cpus: 2, gpus: 0 }]
-  const h = html(v)
+  v.recent = [{ id: '3', name: 'old-done', state: 'COMPLETED', elapsedS: 4000, endMs: NOW - 7200e3, cpus: 2, gpus: 1 }, { id: '4', name: 'oops', state: 'FAILED', elapsedS: 60, endMs: NOW - 3600e3, cpus: 2, gpus: 1 }]
+  const h = ghtml(v)
   assert.ok(h.includes('class="run"') && h.includes('class="el"') && h.includes('class="pend"'))
   assert.ok(h.includes('starts in 2h 15m') && h.includes('Slurm estimates'))
   const fin = h.split('finished in the last 24 h')[1].split('</section>')[0]
@@ -93,8 +100,9 @@ test('your jobs show what each job uses or asks for on the row: core cells, busy
   const v = view()
   const job = (id: string, state: string, o: object) => ({ id, name: 'job' + id, state, reason: '', partition: 'all', gpus: 0, startMs: state === 'RUNNING' ? NOW - 600e3 : null, usedPct: 10, limit: '4:00:00', qos: 'short', cpus: 2, mem: '8G', flash: false, estAt: null, ...o })
   v.jobs = [job('1', 'RUNNING', { cpus: 2, cpuBusy: 1.4, memUsedMb: 3174, gpus: 0 }), job('2', 'RUNNING', { cpus: 4, gpus: 1, mem: '32G' }), job('3', 'PENDING', { cpus: 20, gpus: 2, mem: '64G', estAt: NOW + 3600e3 })] as any
-  const h = html(v)
-  const row = (n: string) => h.split('<div class="gr"').find((x) => x.includes('>job' + n + '<'))!
+  const hc = html(v), h = ghtml(v)
+  const row = (n: string) => (n === '1' ? hc : h).split('<div class="gr"').find((x) => x.includes('>job' + n + '<'))!
+  assert.ok(!hc.includes('>job2<') && !hc.includes('>job3<') && !h.includes('>job1<'), 'jobs with a GPU are on the GPU tab, the others on the CPU tab')
   assert.ok(row('1').includes('1.4 of 2 cores busy') && row('1').includes('3.1 of 8 GB') && (row('1').match(/class="jc"/g) ?? []).length === 2, 'busy of allocated, memory used of requested, one cell per core')
   assert.ok(/class="jf" x="0" y="0\.0" width="6" height="6\.0"/.test(row('1')) && /class="jf" x="8" y="3\.6" width="6" height="2\.4"/.test(row('1')), 'cell 1 full, cell 2 filled 40 %')
   assert.ok(row('2').includes('4 cores · 1 GPU · 32 GB') && !row('2').includes('class="jf"'), 'no live figure: only what is allocated')
@@ -117,9 +125,9 @@ test('queue: capacity (running + free = total) closed by a labelled tick, waitin
     row('MIG 3g.20gb', 'gpu', { run: 8, free: 0, total: 8 }, { run: [5, 8], wait: [7, 7] }), row('GPU', 'gpu', null, { wait: [2, 4] })], why: {} as any,
     users: [{ u: 'ez2798', jobs: 14, held: 0, gpus: 4, cpus: 16, limit_s: 1800, res: 'GPU' }, { u: 'me', jobs: 1, held: 2, gpus: 1, cpus: 4, limit_s: 14400, res: 'A100' }], ahead: { cpu: 0, gpu: 6 }, all_users: 4,
     cpu_users: [{ u: 'bob', cores: 90, jobs: 3 }, { u: 'me', cores: 6, jobs: 1 }], mine: [{ id: '7', kind: 'gpu', res: 'A100', why: 'priority', pos: 3, of: 6 }], running: 9, waiting: 5, held: 39 } as any
-  const h = html(v)
-  assert.ok(/<span class="vn num"[^>]*>40\u00a0cores ahead/.test(h), 'header: cores ahead of a new CPU job')
-  assert.ok(h.includes('>CPU cores<') && h.includes('>A100 GPUs<') && h.includes('>MIG GPUs<') && h.includes('>any GPU type<'))
+  const hc = html(v), hg = ghtml(v), h = hc + hg
+  assert.ok(/<span class="vn num"[^>]*>40\u00a0cores ahead/.test(hc) && /<span class="vn num"[^>]*>14\u00a0GPUs ahead/.test(hg), 'header: cores ahead of a new CPU job')
+  assert.ok(hc.includes('>CPU cores<') && !hc.includes('>A100 GPUs<') && hg.includes('>A100 GPUs<') && hg.includes('>MIG GPUs<') && hg.includes('>any GPU type<') && !hg.includes('>CPU cores<'), 'CPU row on the CPU tab, GPU rows on the GPU tab')
   assert.ok(!h.includes('class="qn'), 'no unlabelled number column')
   const rowOf = (l: string) => h.split('<div class="qr"').find((x) => x.includes(`>${l}<`))!
   const num = (s: string, cls: string) => Number(new RegExp(`class="${cls}"[^>]*><em class="num">(\\d+)<`).exec(s)?.[1] ?? 0)
@@ -133,7 +141,7 @@ test('queue: capacity (running + free = total) closed by a labelled tick, waitin
   assert.equal(num(a100, 'q-run'), 3, 'a 1-GPU segment is too narrow for its number, it is in the tooltip'); assert.ok(a100.includes('3 GPUs running in 3\u00a0jobs, 1 free') && a100.includes('<s class="num">4 total</s>') && a100.includes('Your job is #3 of 6 in line') && a100.includes('plus 4 GPUs asking for any GPU type'))
   const mig = rowOf('MIG GPUs'); assert.ok(mig.includes('8 total') && /<b class="num"[^>]*>\+0?/.test(mig) === false, 'waiting 7 of 8 fits')
   const big = view(); big.gpus = v.gpus; big.queue = { ...(v.queue as any), rows: [row('A100', 'gpu', { run: 3, free: 1, total: 4 }, { wait: [9, 30] })] } as any
-  assert.ok(/<b class="num"[^>]*>\+26<\/b>/.test(html(big)), 'an extension longer than the capacity is clipped and the rest is a +N')
+  assert.ok(/<b class="num"[^>]*>\+26<\/b>/.test(ghtml(big)), 'an extension longer than the capacity is clipped and the rest is a +N')
   const px = (s: string) => Number(/class="qb" style="width:([\d.]+)%/.exec(s)![1])
   assert.equal(px(cpu), 100, 'the longest CPU bar fills its row on its own scale'); assert.ok(px(a100) < 100 && px(mig) <= 100, 'GPU rows share a GPU scale')
   assert.ok(h.includes('class="sw q-run"') && h.includes('class="sw q-wait"') && h.includes('class="sw q-free"'))
@@ -144,10 +152,13 @@ test('queue: capacity (running + free = total) closed by a labelled tick, waitin
 
 test('last hour: charts come from the server trend; too few points show an empty frame; gaps break the line', () => {
   const h = html()
-  assert.equal((h.match(/<svg class="ar/g) ?? []).length, 4)
+  assert.equal((h.match(/<svg class="ar/g) ?? []).length, 2, 'CPU tab: free cores and your cores')
+  const gt = view(); (gt.trend as any).gwait = Array(60).fill(4); (gt.trend as any).gpu = Array(60).fill(3)
+  const gh = ghtml(gt)
+  assert.ok((gh.match(/<svg class="ar/g) ?? []).length === 2 && gh.includes('4 GPU jobs waiting') && gh.includes('3 GPUs busy') && !gh.includes('cores free in partition all'), 'GPU tab: busy GPUs and waiting GPU jobs')
   assert.ok(h.includes('40 cores free in partition all'), 'hover bins carry values')
-  const v = view(); v.trend = { step: 30, t: [NOW / 1000 - 60, NOW / 1000 - 30], free: [1, 2], wait: [1, 1], gpu: [1, 1], mine: [0, 0] }
-  assert.equal((html(v).match(/class="ar empty"/g) ?? []).length, 4)
+  const v = view(); v.trend = { step: 30, t: [NOW / 1000 - 60, NOW / 1000 - 30], free: [1, 2], wait: [1, 1], gwait: [1, 1], gpu: [1, 1], mine: [0, 0] }
+  assert.equal((html(v).match(/class="ar empty"/g) ?? []).length, 2); assert.equal((ghtml(v).match(/class="ar empty"/g) ?? []).length, 2)
   const g = view(); g.trend!.t = g.trend!.t.map((t: number, i: number) => (i < 30 ? t - 600 : t))   // a 10 minute hole in the middle
   assert.ok(((html(g).split('<path class="al" d="')[1] ?? '').split('"')[0].match(/M/g) ?? []).length >= 2, 'two segments, not a line across the hole')
 })
@@ -183,16 +194,16 @@ test('sections fold: the header is a button with aria-expanded, a folded section
   v.queue = { rows: [], why: {} as any, users: [], ahead: { cpu: 0, gpu: 0 }, all_users: 2, cpu_users: [{ u: 'jq3919', cores: 80, jobs: 3 }, { u: 'me', cores: 6, jobs: 1 }], mine: [], running: 0, waiting: 0, held: 0 } as any
   const open = html(v)
   assert.ok(/<button class="fold" data-act="fold" data-key="people" aria-expanded="true"[^>]*>.*?<span>People<\/span><\/button>/.test(open) && open.includes('<div class="us run">'))
-  const folded = html(v, { ...ui, fold: { cluster: { people: true, lim: true, queue: true } } } as any)
+  const folded = html(v, { ...ui, fold: { cpu: { people: true, lim: true, queue: true } } } as any)
   assert.ok(/data-key="people" aria-expanded="false"/.test(folded) && !folded.includes('<div class="us run">') && folded.includes('top jq3919 80 cores'), 'People folds to its biggest user')
   assert.ok(folded.includes('nothing near a limit') || folded.includes(' near<'), 'Your limits folds to a verdict') ; assert.ok(!folded.includes('class="lm"'))
-  assert.ok(folded.includes('class="big num go">12<') && folded.includes('<span>Cores</span>') && folded.includes('class="nmap"'), 'the hero and the other sections stay')
+  assert.ok(folded.includes('class="hs"> / 18<') && folded.includes('<span>Cores</span>') && folded.includes('class="nmap"'), 'the hero and the other sections stay')
   const u: any = { ...ui, view: 'cluster' }
   await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({}))
-  assert.deepEqual(u.fold, { cluster: { people: true } }); assert.equal(u.foldChanged, true)
-  await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({})); assert.deepEqual(u.fold.cluster, {})
-  await agentAct(u, 'fold-all', {}, async () => ({})); assert.equal(Object.keys(u.fold.cluster).length, 7)
-  await agentAct(u, 'unfold-all', {}, async () => ({})); assert.deepEqual(u.fold.cluster, {})
+  assert.deepEqual(u.fold, { cpu: { people: true } }); assert.equal(u.foldChanged, true)
+  await agentAct(u, 'fold', { dataset: { key: 'people' } }, async () => ({})); assert.deepEqual(u.fold.cpu, {})
+  await agentAct(u, 'fold-all', {}, async () => ({})); assert.equal(Object.keys(u.fold.cpu).length, 6)
+  await agentAct(u, 'unfold-all', {}, async () => ({})); assert.deepEqual(u.fold.cpu, {})
   const a: any = { ...ui, view: 'agents' }; await agentAct(a, 'fold-all', {}, async () => ({})); assert.deepEqual(Object.keys(a.fold.agents).sort(), ['bots', 'node', 'outside', 'projects'])
   assert.ok(html(v, { ...ui, settings: true } as any).includes('data-act="fold-all"') && html(v, { ...ui, settings: true } as any).includes('data-act="unfold-all"'), 'settings menu has Fold all / Unfold all')
   assert.ok(render(view(), { web: true, isLight: false, view: 'cluster' }, NOW).includes('data-act="unfold-all"'), 'so does the web footer')

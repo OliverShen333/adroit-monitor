@@ -106,13 +106,13 @@ test('the two-press flow: first press only asks; a double-click is not a second 
   assert.ok(upd.update.msg.includes('0.9.1 is out') && upd.update.url === 'https://x')
 })
 
-test('header switch Cluster | Agents is plain text buttons with a dot when an agent needs you; settings show alerts and the version with a check button', () => {
+test('header switch CPU | GPU | Agents is plain text buttons with a dot when an agent needs you; settings show alerts and the version with a check button', () => {
   const h = html()
-  assert.ok(/<nav class="vsw"[^>]*><button data-act="view" data-v="cluster" aria-pressed="false">Cluster<\/button><i aria-hidden="true"><\/i><button data-act="view" data-v="agents" aria-pressed="true">Agents<b class="nd"/.test(h))
+  assert.ok(/<nav class="vsw"[^>]*><button data-act="view" data-v="cpu" aria-pressed="false">CPU<\/button><i aria-hidden="true"><\/i><button data-act="view" data-v="gpu" aria-pressed="false">GPU<\/button><i aria-hidden="true"><\/i><button data-act="view" data-v="agents" aria-pressed="true">Agents<b class="nd"/.test(h))
   const s = html(agents(SESS), ui({ settings: true }))
   assert.ok(s.includes('Adroit Monitor 0.9.0') && s.includes('data-act="update-check"') && s.includes('data-act="alert-ram"') && s.includes('<option value="2048" selected>2048 MB</option>') && s.includes('<option value="10" selected>10 min</option>'))
-  const c = render(base(agents(SESS)), { ...ui(), view: 'cluster' }, NOW)
-  assert.ok(c.includes('aria-pressed="true">Cluster') && !c.includes('Bots (Home)'))
+  const c = render(base(agents(SESS)), { ...ui(), view: 'cluster' }, NOW), g = render(base(agents(SESS)), { ...ui(), view: 'gpu' }, NOW)
+  assert.ok(c.includes('aria-pressed="true">CPU') && g.includes('aria-pressed="true">GPU') && !c.includes('Bots (Home)'), 'the old saved view cluster means CPU')
 })
 
 test('web Agents page: three columns, login node first, bots in the middle, projects on the right', () => {

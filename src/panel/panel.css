@@ -264,3 +264,10 @@ details.more[open] > summary::before { content: '– '; }
 .vs.folded { gap: 0; }
 @media (prefers-reduced-motion: no-preference) { .fold .chev { transition: transform .12s ease-out; } }
 .foldall { display: inline-flex; gap: 6px; }
+
+/* hero: in use / total you can use now */
+.hero.one { grid-template-columns: 1fr; } .hero.one .big { display: flex; align-items: baseline; gap: 0; color: var(--fg); } .hu { color: var(--v-me); } .hs { color: var(--fg); } .hero .big.no .hs, .hero .big.no .hu { color: var(--muted); }
+.hero.one .big small { font-size: 13px; font-weight: 400; color: var(--muted); letter-spacing: 0; margin-left: 8px; }
+
+.hs { white-space: pre; } .hu { padding-right: .05em; }
+.head .ago { white-space: nowrap; font-size: 11px; } .vsw button { padding: 4px 6px; }

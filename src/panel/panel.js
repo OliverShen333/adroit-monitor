@@ -6,7 +6,7 @@ import { agentAct } from './agents-actions.js'
 
 const root = document.getElementById('app')
 let state = null
-const ui = { fold: {}, settings: false, isLight: false, theme: null, view: 'cluster', filter: null, armed: null, msg: '', update: null }
+const ui = { fold: {}, settings: false, isLight: false, theme: null, view: 'cpu', filter: null, armed: null, msg: '', update: null }
 
 const store = { get(k) { try { return localStorage.getItem(k) } catch { return null } }, set(k, v) { try { localStorage.setItem(k, v) } catch { /* private window */ } } }
 try { Object.assign(ui, JSON.parse(store.get('adroit-ui') || '{}')) } catch { /* ignore */ }

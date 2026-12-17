@@ -4,12 +4,14 @@ Right-sidebar panel (`gauge` icon), status bar item (`Adroit: 1 running · 0 pen
 my Slurm jobs on Princeton Adroit, fed by the `adroit-monitor` dashboard (`../server.py`, 127.0.0.1:8620 on the login node).
 
 ## What it shows (v0.9)
-Two views, switched at the top with plain text buttons: **Cluster** (the Slurm "machine room", below) and **Agents** (the Orca sessions on the login node, further down). Pictures first; text is labels, one number per chart and hover tooltips
+Three views, switched at the top with plain text buttons: **CPU** and **GPU** (the Slurm "machine room", split by what you ask for, below) and **Agents** (the Orca sessions on the login node, further down). Pictures first; text is labels, one number per chart and hover tooltips
 (design notes: `dev/design-0.8.md`, `dev/design-0.9.md`; font IBM Plex Sans, bundled in `src/panel/fonts/`, OFL). Colours: orange = mine / needs you; the cluster uses a small validated palette, blue = running, amber = waiting, aqua = free.
 
 Every section (all but the hero numbers) folds: click its header (chevron, a button with `aria-expanded`); a folded section keeps a one-line summary (People: "top jq3919 80 cores", Your limits: "nothing near a limit"). The state is kept per view, by the worker (plugin storage) in the panel and in localStorage on the web page; Settings has Fold all / Unfold all (the web footer too).
 
-### Cluster
+### CPU and GPU tabs
+Each tab has one hero, "in use / total you can use now" (for example `2 / 80 cores`, `0 / 4 GPUs`): the first number (orange) is what your running jobs use, the second is that plus what you can still start now (the smaller of free on the cluster and your best QOS headroom; the hover lists the parts and which binds).
+**CPU**: hero, Cores (node map + class strip), Your jobs without a GPU, Queue CPU row, People (cores running, CPU jobs waiting), Your limits test/short/medium/long, Last hour (free cores, your cores). **GPU**: hero, GPU wall (+ GPU-node idle cores line), Your GPU jobs, Queue A100/MIG/A40/any type, People (GPUs held, jobs waiting for GPUs), Your limits for the gpu QOS, Last hour (busy GPUs, waiting GPU jobs). Folding is kept per tab; the last tab is remembered.
 * **Two numbers**: the cores you can use now (the smaller of the idle cores in partition all and what is left on your best QOS cap; a single job still fits one node, shown in the node's hover) and the GPUs you can start.
 * **Cores**: partition all as one cell per core per node (yours orange, others blue, free aqua outline, idle-but-no-memory hatched), plus a muted "class (rules unconfirmed)" bar that is never counted.
 * **GPUs**: one tile per GPU by type (yours orange, busy blue, free outline, outlined orange when your limits allow it), waiting badge per type, hover a busy tile for the user and time left; one line says how many idle CPU cores the GPU nodes have (usable only with a GPU).

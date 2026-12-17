@@ -42,7 +42,7 @@ export interface ClusterView {
 }
 
 /** Last hour from the server's ring buffer, one point per `step` seconds (about 120). `t` are epoch seconds (server clock). Gaps stay gaps. */
-export interface TrendData { step: number; t: number[]; free: number[]; wait: number[]; gpu: number[]; mine: number[] }
+export interface TrendData { step: number; t: number[]; free: number[]; wait: number[]; gwait: number[]; gpu: number[]; mine: number[] }
 /** A job of mine that finished in the last 24 h (from sacct). */
 export interface RecentJob { id: string; name: string; state: string; elapsedS: number; endMs: number; cpus: number; gpus: number }
 
